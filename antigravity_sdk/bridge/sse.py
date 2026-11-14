@@ -1,0 +1,37 @@
+from __future__ import annotations
+
+import json
+import time
+from typing import Optional
+
+
+def format_sse_chunk(
+    chunk_id: str,
+    model: str,
+    content: Optional[str] = None,
+    finish_reason: Optional[str] = None,
+) -> str:
+    """Format a single OpenAI chat completion chunk as an SSE event line."""
+    delta = {}
+    if content is not None:
+        delta["content"] = content
+
+    payload = {
+        "id": chunk_id,
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "delta": delta,
+                "finish_reason": finish_reason,
+            }
+        ],
+    }
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def format_sse_done() -> str:
+    """Terminal OpenAI SSE event line."""
+    return "data: [DONE]\n\n"

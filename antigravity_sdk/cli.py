@@ -1,0 +1,57 @@
+from __future__ import annotations
+
+import argparse
+import sys
+from .client import Antigravity
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Antigravity Python SDK & CLI")
+    subparsers = parser.add_subparsers(dest="subcommand", help="Subcommand to run")
+
+    # chat
+    chat_parser = subparsers.add_parser("chat", help="Run a prompt turn and stream text")
+    chat_parser.add_argument("prompt", help="Prompt text to send")
+    chat_parser.add_argument("-m", "--model", default=None, help="Model name")
+    chat_parser.add_argument("-c", "--conversation", default=None, help="Conversation ID to resume")
+    chat_parser.add_argument("--no-stream", action="store_true", help="Wait for full response instead of streaming")
+
+    # models
+    subparsers.add_parser("models", help="List available Antigravity models")
+
+    # serve
+    serve_parser = subparsers.add_parser("serve", help="Start the OpenAI-compatible HTTP bridge server")
+    serve_parser.add_argument("--host", default="127.0.0.1", help="Host to bind (default: 127.0.0.1)")
+    serve_parser.add_argument("--port", type=int, default=8090, help="Port to listen on (default: 8090)")
+
+    args = parser.parse_args()
+
+    if args.subcommand == "chat":
+        client = Antigravity(default_model=args.model)
+        if args.no_stream:
+            resp = client.chat(prompt=args.prompt, conversation_id=args.conversation)
+            print(resp.text)
+        else:
+            for token in client.stream(prompt=args.prompt, conversation_id=args.conversation):
+                sys.stdout.write(token)
+                sys.stdout.flush()
+            sys.stdout.write("\n")
+
+    elif args.subcommand == "models":
+        client = Antigravity()
+        models = client.list_models()
+        print("Available Antigravity Models:")
+        for m in models:
+            print(f"  - {m}")
+
+    elif args.subcommand == "serve":
+        from .bridge.server import main as run_server
+        sys.argv = [sys.argv[0], "--host", args.host, "--port", str(args.port)]
+        run_server()
+
+    else:
+        parser.print_help()
+
+
+if __name__ == "__main__":
+    main()
