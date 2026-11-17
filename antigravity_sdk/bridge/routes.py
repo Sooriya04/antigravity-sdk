@@ -5,14 +5,16 @@ import json
 import logging
 import os
 import sqlite3
+import tempfile
 import time
 import uuid
-from typing import AsyncGenerator, Dict, List, Optional
+import asyncio
+from typing import AsyncGenerator, Dict, List, Optional, Any, Union
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..client import AsyncAntigravity
-from ..types import ResultEvent, TextDeltaEvent
+from ..types import ResultEvent, TextDeltaEvent, ToolCallEvent, ToolResultEvent
 from .models import (
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -31,6 +33,7 @@ router = APIRouter()
 _client: Optional[AsyncAntigravity] = None
 
 SESSION_FILE = os.path.expanduser("~/.hermes/bridge_sessions.json")
+_session_lock = asyncio.Lock()
 
 
 def load_session_map() -> Dict[str, str]:
@@ -46,10 +49,18 @@ def load_session_map() -> Dict[str, str]:
 def save_session_map(m: Dict[str, str]):
     try:
         os.makedirs(os.path.dirname(SESSION_FILE), exist_ok=True)
-        with open(SESSION_FILE, "w") as f:
-            json.dump(m, f, indent=2)
+        dir_name = os.path.dirname(SESSION_FILE)
+        with tempfile.NamedTemporaryFile("w", dir=dir_name, delete=False) as tf:
+            json.dump(m, tf, indent=2)
+            temp_name = tf.name
+        os.replace(temp_name, SESSION_FILE)
     except Exception as e:
         logger.warning("Failed to save session map: %s", e)
+
+
+async def save_session_map_async(m: Dict[str, str]):
+    async with _session_lock:
+        save_session_map(m)
 
 
 _session_map: Dict[str, str] = load_session_map()
@@ -72,10 +83,32 @@ def clean_model_name(model_name: str) -> str:
     return cleaned
 
 
+def extract_content_text(content: Any) -> str:
+    """Extract plain text string from str or OpenAI content blocks list."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                if item.get("type") == "text" and "text" in item:
+                    parts.append(str(item["text"]))
+                elif "content" in item:
+                    parts.append(str(item["content"]))
+                else:
+                    parts.append(str(item))
+            else:
+                parts.append(str(item))
+        return " ".join(parts)
+    return str(content) if content is not None else ""
+
+
 def is_ephemeral_request(req: ChatCompletionRequest) -> bool:
     """Detect one-off auxiliary requests like summarization or checkpoints that should not be saved."""
     for m in req.messages:
-        content = str(m.content)
+        content = extract_content_text(m.content)
         if any(w in content for w in [
             "summarization agent",
             "context checkpoint",
@@ -153,19 +186,30 @@ def extract_prompt_and_conversation(
         target_conv_id = _session_map.get(session_key)
 
     if target_conv_id:
-        # If resuming an ongoing agy conversation, only the latest turn is needed
+        # If resuming an ongoing agy conversation:
         last_msg = req.messages[-1]
-        prompt = last_msg.content if isinstance(last_msg.content, str) else str(last_msg.content)
+        last_text = extract_content_text(last_msg.content)
+
+        # Preserve system context updates if system prompt exists
+        system_prompts = [
+            extract_content_text(m.content)
+            for m in req.messages
+            if m.role.lower() == "system"
+        ]
+        if len(req.messages) > 1 and system_prompts:
+            sys_text = "\n\n".join(system_prompts)
+            prompt = f"System Context & Instructions:\n{sys_text}\n\nUser: {last_text}"
+        else:
+            prompt = last_text
     else:
         # Initial turn or ephemeral: build the context cleanly
         if len(req.messages) == 1:
-            content = req.messages[0].content
-            prompt = content if isinstance(content, str) else str(content)
+            prompt = extract_content_text(req.messages[0].content)
         else:
             parts = []
             for msg in req.messages:
                 role = msg.role.capitalize()
-                content = msg.content if isinstance(msg.content, str) else str(msg.content)
+                content = extract_content_text(msg.content)
                 parts.append(f"{role}: {content}")
             prompt = "\n".join(parts)
 
@@ -232,7 +276,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                             active_conv_id = event.conversation_id
                             if not ephemeral:
                                 _session_map[session_key] = active_conv_id
-                                save_session_map(_session_map)
+                                await save_session_map_async(_session_map)
 
                     if isinstance(event, TextDeltaEvent):
                         yield format_sse_chunk(
@@ -240,6 +284,12 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                             model=req.model,
                             content=event.text,
                         )
+                    elif isinstance(event, ToolCallEvent):
+                        # Keep-alive comment line so downstream clients do not time out
+                        yield f": agy running tool {event.tool_name}\n\n"
+                    elif isinstance(event, ToolResultEvent):
+                        # Keep-alive comment line when tool finishes
+                        yield f": agy finished tool {event.tool_name}\n\n"
                     elif isinstance(event, ResultEvent):
                         yield format_sse_chunk(
                             chunk_id=chat_id,
@@ -284,7 +334,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     if resp.conversation_id:
         if not ephemeral:
             _session_map[session_key] = resp.conversation_id
-            save_session_map(_session_map)
+            await save_session_map_async(_session_map)
         else:
             purge_conversation_artifacts(resp.conversation_id)
 
@@ -318,7 +368,7 @@ async def reset_conversations():
     global _session_map
     old_cids = list(_session_map.values())
     _session_map = {}
-    save_session_map(_session_map)
+    await save_session_map_async(_session_map)
     for cid in old_cids:
         purge_conversation_artifacts(cid)
     return {"status": "reset", "cleared": len(old_cids)}

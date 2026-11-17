@@ -235,6 +235,42 @@ class Antigravity:
             )
         )
 
+    def _run_generator_sync(self, async_gen_factory):
+        import queue
+        import threading
+
+        q: queue.Queue = queue.Queue()
+        sentinel = object()
+
+        def runner():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+
+            async def consume():
+                try:
+                    async for item in async_gen_factory():
+                        q.put(item)
+                except Exception as e:
+                    q.put(e)
+                finally:
+                    q.put(sentinel)
+
+            try:
+                loop.run_until_complete(consume())
+            finally:
+                loop.close()
+
+        t = threading.Thread(target=runner, daemon=True)
+        t.start()
+
+        while True:
+            item = q.get()
+            if item is sentinel:
+                break
+            if isinstance(item, Exception):
+                raise item
+            yield item
+
     def stream(
         self,
         prompt: str,
@@ -244,23 +280,15 @@ class Antigravity:
         effort: Optional[str] = None,
     ) -> Generator[str, None, None]:
         """Stream text tokens synchronously."""
-        async_gen = self._async_client.stream(
-            prompt=prompt,
-            conversation_id=conversation_id,
-            model=model,
-            cwd=cwd,
-            effort=effort,
+        return self._run_generator_sync(
+            lambda: self._async_client.stream(
+                prompt=prompt,
+                conversation_id=conversation_id,
+                model=model,
+                cwd=cwd,
+                effort=effort,
+            )
         )
-        loop = asyncio.new_event_loop()
-        try:
-            while True:
-                try:
-                    chunk = loop.run_until_complete(async_gen.__anext__())
-                    yield chunk
-                except StopAsyncIteration:
-                    break
-        finally:
-            loop.close()
 
     def stream_events(
         self,
@@ -271,23 +299,15 @@ class Antigravity:
         effort: Optional[str] = None,
     ) -> Generator[Event, None, None]:
         """Stream typed events synchronously."""
-        async_gen = self._async_client.stream_events(
-            prompt=prompt,
-            conversation_id=conversation_id,
-            model=model,
-            cwd=cwd,
-            effort=effort,
+        return self._run_generator_sync(
+            lambda: self._async_client.stream_events(
+                prompt=prompt,
+                conversation_id=conversation_id,
+                model=model,
+                cwd=cwd,
+                effort=effort,
+            )
         )
-        loop = asyncio.new_event_loop()
-        try:
-            while True:
-                try:
-                    event = loop.run_until_complete(async_gen.__anext__())
-                    yield event
-                except StopAsyncIteration:
-                    break
-        finally:
-            loop.close()
 
     def list_models(self) -> List[str]:
         """Fetch list of supported models synchronously."""

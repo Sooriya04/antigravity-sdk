@@ -180,8 +180,20 @@ async def run_agy_stream(
                 )
 
     finally:
-        await proc.wait()
-        if proc.returncode != 0:
+        if proc.returncode is None:
+            try:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=1.5)
+            except (asyncio.TimeoutError, ProcessLookupError, Exception):
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except Exception:
+                    pass
+        else:
+            await proc.wait()
+
+        if proc.returncode and proc.returncode not in (0, -15, -9):
             stderr_bytes = await proc.stderr.read() if proc.stderr else b""
             stderr_msg = stderr_bytes.decode("utf-8", errors="replace").strip()
             if stderr_msg:

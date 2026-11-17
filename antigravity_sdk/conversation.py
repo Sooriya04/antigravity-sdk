@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Dict, Generator, List, Optional
 import uuid
 
-from .types import ChatResponse, Event, ToolCall, Usage
+from .types import ChatResponse, Event, TextDeltaEvent, ToolCall, Usage
 
 if TYPE_CHECKING:
     from .client import Antigravity, AsyncAntigravity
@@ -20,7 +20,7 @@ class Conversation:
         cwd: Optional[str] = None,
     ):
         self.client = client
-        self.conversation_id = conversation_id or str(uuid.uuid4())
+        self.conversation_id = conversation_id
         self.model = model
         self.cwd = cwd
         self.history: List[Dict[str, Any]] = []
@@ -54,15 +54,18 @@ class Conversation:
         """Stream tokens for a prompt turn in this conversation session."""
         self.history.append({"role": "user", "content": message})
         collected = []
-        for token in self.client.stream(
+        for event in self.client.stream_events(
             prompt=message,
             conversation_id=self.conversation_id,
             model=self.model,
             cwd=self.cwd,
             effort=effort,
         ):
-            collected.append(token)
-            yield token
+            if event.conversation_id and not self.conversation_id:
+                self.conversation_id = event.conversation_id
+            if isinstance(event, TextDeltaEvent):
+                collected.append(event.text)
+                yield event.text
         self.history.append({"role": "assistant", "content": "".join(collected)})
 
 
@@ -77,7 +80,7 @@ class AsyncConversation:
         cwd: Optional[str] = None,
     ):
         self.client = client
-        self.conversation_id = conversation_id or str(uuid.uuid4())
+        self.conversation_id = conversation_id
         self.model = model
         self.cwd = cwd
         self.history: List[Dict[str, Any]] = []
@@ -111,13 +114,16 @@ class AsyncConversation:
         """Stream tokens asynchronously for a prompt turn in this conversation session."""
         self.history.append({"role": "user", "content": message})
         collected = []
-        async for token in self.client.stream(
+        async for event in self.client.stream_events(
             prompt=message,
             conversation_id=self.conversation_id,
             model=self.model,
             cwd=self.cwd,
             effort=effort,
         ):
-            collected.append(token)
-            yield token
+            if event.conversation_id and not self.conversation_id:
+                self.conversation_id = event.conversation_id
+            if isinstance(event, TextDeltaEvent):
+                collected.append(event.text)
+                yield event.text
         self.history.append({"role": "assistant", "content": "".join(collected)})
