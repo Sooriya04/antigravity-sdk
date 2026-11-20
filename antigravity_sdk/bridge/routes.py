@@ -79,7 +79,7 @@ def clean_model_name(model_name: str) -> str:
     if "/" in cleaned:
         cleaned = cleaned.split("/")[-1]
     if cleaned in ("auto", "default", "standard"):
-        return "gemini-3.8-flash-low"
+        return "gemini-3.8-flash-high"
     return cleaned
 
 

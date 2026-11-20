@@ -11,7 +11,7 @@ class ChatMessage(BaseModel):
 
 
 class ChatCompletionRequest(BaseModel):
-    model: str = "gemini-3.8-flash-low"
+    model: str = "gemini-3.8-flash-high"
     messages: List[ChatMessage]
     stream: bool = False
     user: Optional[str] = None

@@ -40,7 +40,7 @@ class TestAntigravitySDK(unittest.TestCase):
     def test_clean_model_name(self):
         self.assertEqual(clean_model_name("antigravity/gemini-3.8-flash-high"), "gemini-3.8-flash-high")
         self.assertEqual(clean_model_name("ag/claude-sonnet-4-6"), "claude-sonnet-4-6")
-        self.assertEqual(clean_model_name("auto"), "gemini-3.8-flash-low")
+        self.assertEqual(clean_model_name("auto"), "gemini-3.8-flash-high")
 
     def test_sse_chunk(self):
         chunk = format_sse_chunk("chunk-1", "gemini-3.8-flash-high", "hello world")
