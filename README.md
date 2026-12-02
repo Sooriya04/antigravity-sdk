@@ -21,7 +21,8 @@ Bring the full agentic capabilities of Antigravity—including Gemini 3.8 Flash,
 ### 1. Installation
 
 ```bash
-cd /media/workspace/Oracle/others/antigravity-sdk
+git clone https://github.com/Sooriya04/antigravity-sdk.git
+cd antigravity-sdk
 pip install -e .
 # Or with bridge server dependencies:
 pip install -e ".[bridge]"
