@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import glob
+import hashlib
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -32,7 +34,9 @@ router = APIRouter()
 # Global client instance
 _client: Optional[AsyncAntigravity] = None
 
-SESSION_FILE = os.path.expanduser("~/.hermes/bridge_sessions.json")
+SESSION_FILE = os.path.expanduser(
+    os.environ.get("AGY_BRIDGE_SESSION_FILE", "~/.hermes/bridge_sessions.json")
+)
 _session_lock = asyncio.Lock()
 
 
@@ -60,10 +64,20 @@ def save_session_map(m: Dict[str, str]):
 
 async def save_session_map_async(m: Dict[str, str]):
     async with _session_lock:
-        save_session_map(m)
+        await asyncio.to_thread(save_session_map, m)
 
 
 _session_map: Dict[str, str] = load_session_map()
+_system_hashes: Dict[str, str] = {}
+_session_locks: Dict[str, asyncio.Lock] = {}
+
+
+def _get_session_lock(session_key: str) -> asyncio.Lock:
+    lock = _session_locks.get(session_key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _session_locks[session_key] = lock
+    return lock
 
 
 def get_client() -> AsyncAntigravity:
@@ -159,13 +173,19 @@ def purge_conversation_artifacts(cid: str):
                     json.dump(d, f, indent=2)
     except Exception:
         pass
+    try:
+        brain_dir = os.path.expanduser(f"~/.gemini/antigravity-cli/brain/{cid}")
+        if os.path.isdir(brain_dir):
+            shutil.rmtree(brain_dir, ignore_errors=True)
+    except Exception:
+        pass
 
 
 def extract_prompt_and_conversation(
     req: ChatCompletionRequest,
     headers: Dict[str, str],
-) -> tuple[str, Optional[str], str, bool]:
-    """Determine the prompt string, target conversation ID, session key, and ephemeral flag."""
+) -> tuple[str, Optional[str], str, bool, str]:
+    """Determine the prompt string, target conversation ID, session key, ephemeral flag, and pending system hash."""
     if not req.messages:
         raise HTTPException(status_code=400, detail="Messages array cannot be empty")
 
@@ -185,23 +205,29 @@ def extract_prompt_and_conversation(
     else:
         target_conv_id = _session_map.get(session_key)
 
+    system_prompts = [
+        extract_content_text(m.content)
+        for m in req.messages
+        if m.role.lower() == "system"
+    ]
+    sys_text = "\n\n".join(system_prompts) if system_prompts else ""
+    sys_hash = hashlib.sha256(sys_text.encode("utf-8")).hexdigest() if sys_text else ""
+
+    pending_sys_hash = ""
     if target_conv_id:
         # If resuming an ongoing agy conversation:
         last_msg = req.messages[-1]
         last_text = extract_content_text(last_msg.content)
 
-        # Preserve system context updates if system prompt exists
-        system_prompts = [
-            extract_content_text(m.content)
-            for m in req.messages
-            if m.role.lower() == "system"
-        ]
-        if len(req.messages) > 1 and system_prompts:
-            sys_text = "\n\n".join(system_prompts)
+        # Only resend system context when new or changed; committed after turn succeeds
+        if len(req.messages) > 1 and sys_text and _system_hashes.get(session_key) != sys_hash:
+            pending_sys_hash = sys_hash
             prompt = f"System Context & Instructions:\n{sys_text}\n\nUser: {last_text}"
         else:
             prompt = last_text
     else:
+        if not ephemeral and sys_hash:
+            pending_sys_hash = sys_hash
         # Initial turn or ephemeral: build the context cleanly
         if len(req.messages) == 1:
             prompt = extract_content_text(req.messages[0].content)
@@ -213,7 +239,7 @@ def extract_prompt_and_conversation(
                 parts.append(f"{role}: {content}")
             prompt = "\n".join(parts)
 
-    return prompt, target_conv_id, session_key, ephemeral
+    return prompt, target_conv_id, session_key, ephemeral, pending_sys_hash
 
 
 @router.get("/v1/models", response_model=ModelListResponse)
@@ -252,51 +278,81 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     """OpenAI-compatible chat completion endpoint supporting persistent session reuse and artifact pruning."""
     client = get_client()
     model = clean_model_name(req.model)
-    prompt, target_conv_id, session_key, ephemeral = extract_prompt_and_conversation(
+    prompt, target_conv_id, session_key, ephemeral, pending_sys_hash = extract_prompt_and_conversation(
         req, dict(request.headers)
     )
 
     chat_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+    session_lock = _get_session_lock(session_key)
 
     if req.stream:
         async def event_generator() -> AsyncGenerator[str, None]:
-            active_conv_id = target_conv_id
             created_conv_id: Optional[str] = None
+            text_emitted = False
+            # Yield initial role chunk immediately so clients don't time out on TTFT
+            yield format_sse_chunk(
+                chunk_id=chat_id,
+                model=req.model,
+                role="assistant",
+            )
             try:
-                async for event in client.stream_events(
-                    prompt=prompt,
-                    conversation_id=active_conv_id,
-                    model=model,
-                    cwd=req.cwd,
-                    effort=req.effort,
-                ):
-                    if event.conversation_id:
-                        created_conv_id = event.conversation_id
-                        if not active_conv_id:
-                            active_conv_id = event.conversation_id
-                            if not ephemeral:
-                                _session_map[session_key] = active_conv_id
-                                await save_session_map_async(_session_map)
+                async with session_lock:
+                    active_conv_id = target_conv_id or (None if ephemeral else _session_map.get(session_key))
+                    if active_conv_id and not target_conv_id:
+                        prompt_to_send, _, _, _, commit_hash = extract_prompt_and_conversation(req, dict(request.headers))
+                    else:
+                        prompt_to_send, commit_hash = prompt, pending_sys_hash
 
-                    if isinstance(event, TextDeltaEvent):
-                        yield format_sse_chunk(
-                            chunk_id=chat_id,
-                            model=req.model,
-                            content=event.text,
-                        )
-                    elif isinstance(event, ToolCallEvent):
-                        # Keep-alive comment line so downstream clients do not time out
-                        yield f": agy running tool {event.tool_name}\n\n"
-                    elif isinstance(event, ToolResultEvent):
-                        # Keep-alive comment line when tool finishes
-                        yield f": agy finished tool {event.tool_name}\n\n"
-                    elif isinstance(event, ResultEvent):
-                        yield format_sse_chunk(
-                            chunk_id=chat_id,
-                            model=req.model,
-                            finish_reason="stop",
-                        )
-                        yield format_sse_done()
+                    async for event in client.stream_events(
+                        prompt=prompt_to_send,
+                        conversation_id=active_conv_id,
+                        model=model,
+                        cwd=req.cwd,
+                        effort=req.effort,
+                    ):
+                        if await request.is_disconnected():
+                            logger.info("Client disconnected from stream for session %s, aborting", session_key)
+                            break
+
+                        if event.conversation_id:
+                            created_conv_id = event.conversation_id
+                            if not active_conv_id:
+                                active_conv_id = event.conversation_id
+                                if not ephemeral:
+                                    _session_map[session_key] = active_conv_id
+                                    await save_session_map_async(_session_map)
+
+                        if isinstance(event, TextDeltaEvent):
+                            if event.text:
+                                text_emitted = True
+                                yield format_sse_chunk(
+                                    chunk_id=chat_id,
+                                    model=req.model,
+                                    content=event.text,
+                                )
+                        elif isinstance(event, ToolCallEvent):
+                            # Keep-alive comment line so downstream clients do not time out
+                            yield f": agy running tool {event.tool_name}\n\n"
+                        elif isinstance(event, ToolResultEvent):
+                            # Keep-alive comment line when tool finishes
+                            yield f": agy finished tool {event.tool_name}\n\n"
+                        elif isinstance(event, ResultEvent):
+                            if not ephemeral and commit_hash:
+                                _system_hashes[session_key] = commit_hash
+                            if not text_emitted and event.response:
+                                text_emitted = True
+                                yield format_sse_chunk(
+                                    chunk_id=chat_id,
+                                    model=req.model,
+                                    content=event.response,
+                                )
+                            yield format_sse_chunk(
+                                chunk_id=chat_id,
+                                model=req.model,
+                                finish_reason="stop",
+                            )
+                            yield format_sse_done()
+                            break
 
                 # Clean up if this was a one-off ephemeral task
                 if ephemeral and created_conv_id:
@@ -323,20 +379,32 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
         )
 
     # Non-streaming response
-    resp = await client.chat(
-        prompt=prompt,
-        conversation_id=target_conv_id,
-        model=model,
-        cwd=req.cwd,
-        effort=req.effort,
-    )
+    try:
+        async with session_lock:
+            active_conv_id = target_conv_id or (None if ephemeral else _session_map.get(session_key))
+            if active_conv_id and not target_conv_id:
+                prompt_to_send, _, _, _, commit_hash = extract_prompt_and_conversation(req, dict(request.headers))
+            else:
+                prompt_to_send, commit_hash = prompt, pending_sys_hash
 
-    if resp.conversation_id:
-        if not ephemeral:
-            _session_map[session_key] = resp.conversation_id
-            await save_session_map_async(_session_map)
-        else:
-            purge_conversation_artifacts(resp.conversation_id)
+            resp = await client.chat(
+                prompt=prompt_to_send,
+                conversation_id=active_conv_id,
+                model=model,
+                cwd=req.cwd,
+                effort=req.effort,
+            )
+
+            if resp.conversation_id and not ephemeral:
+                _session_map[session_key] = resp.conversation_id
+                await save_session_map_async(_session_map)
+            if not ephemeral and commit_hash:
+                _system_hashes[session_key] = commit_hash
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    if resp.conversation_id and ephemeral:
+        purge_conversation_artifacts(resp.conversation_id)
 
     return ChatCompletionResponse(
         id=chat_id,
@@ -370,5 +438,5 @@ async def reset_conversations():
     _session_map = {}
     await save_session_map_async(_session_map)
     for cid in old_cids:
-        purge_conversation_artifacts(cid)
+        await asyncio.to_thread(purge_conversation_artifacts, cid)
     return {"status": "reset", "cleared": len(old_cids)}

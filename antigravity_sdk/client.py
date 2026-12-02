@@ -150,7 +150,10 @@ class AsyncAntigravity:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, _ = await proc.communicate()
+        stdout, stderr = await proc.communicate()
+        if proc.returncode != 0:
+            err = stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"agy models exited with code {proc.returncode}: {err or 'unknown error'}")
         output = stdout.decode("utf-8", errors="replace")
 
         models: List[str] = []
@@ -210,11 +213,10 @@ class Antigravity:
             loop = None
 
         if loop and loop.is_running():
-            import nest_asyncio  # in case user is in jupyter or event loop
-            nest_asyncio.apply()
-            return loop.run_until_complete(coro)
-        else:
-            return asyncio.run(coro)
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(asyncio.run, coro).result()
+        return asyncio.run(coro)
 
     def chat(
         self,
@@ -241,35 +243,47 @@ class Antigravity:
 
         q: queue.Queue = queue.Queue()
         sentinel = object()
+        state: Dict[str, Any] = {"loop": None, "task": None}
 
         def runner():
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
+            state["loop"] = loop
 
             async def consume():
                 try:
                     async for item in async_gen_factory():
                         q.put(item)
+                except asyncio.CancelledError:
+                    pass
                 except Exception as e:
                     q.put(e)
                 finally:
                     q.put(sentinel)
 
+            task = loop.create_task(consume())
+            state["task"] = task
             try:
-                loop.run_until_complete(consume())
+                loop.run_until_complete(task)
             finally:
                 loop.close()
 
         t = threading.Thread(target=runner, daemon=True)
         t.start()
 
-        while True:
-            item = q.get()
-            if item is sentinel:
-                break
-            if isinstance(item, Exception):
-                raise item
-            yield item
+        try:
+            while True:
+                item = q.get()
+                if item is sentinel:
+                    break
+                if isinstance(item, Exception):
+                    raise item
+                yield item
+        finally:
+            loop = state["loop"]
+            task = state["task"]
+            if loop is not None and task is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(task.cancel)
 
     def stream(
         self,

@@ -53,8 +53,8 @@ async def run_agy_stream(
 
     cmd: List[str] = [
         executable,
-        "-p",
-        prompt,
+        "--input-format",
+        "stream-json",
         "--output-format",
         "stream-json",
     ]
@@ -81,11 +81,20 @@ async def run_agy_stream(
 
     proc = await asyncio.create_subprocess_exec(
         *cmd,
+        stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         cwd=work_dir,
+        limit=10 * 1024 * 1024,
     )
 
+    if proc.stdin is not None:
+        payload = json.dumps({"event": "user", "message": {"role": "user", "content": prompt}}) + "\n"
+        proc.stdin.write(payload.encode("utf-8"))
+        await proc.stdin.drain()
+        proc.stdin.close()
+
+    stderr_task = asyncio.create_task(proc.stderr.read()) if proc.stderr is not None else None
     current_conv_id: Optional[str] = conversation_id
 
     try:
@@ -178,13 +187,14 @@ async def run_agy_stream(
                     num_turns=res.get("num_turns", 1),
                     usage=Usage.from_dict(res.get("usage")),
                 )
+                break
 
     finally:
         if proc.returncode is None:
             try:
                 proc.terminate()
                 await asyncio.wait_for(proc.wait(), timeout=1.5)
-            except (asyncio.TimeoutError, ProcessLookupError, Exception):
+            except Exception:
                 try:
                     proc.kill()
                     await proc.wait()
@@ -193,8 +203,8 @@ async def run_agy_stream(
         else:
             await proc.wait()
 
+        stderr_bytes = await stderr_task if stderr_task is not None else b""
         if proc.returncode and proc.returncode not in (0, -15, -9):
-            stderr_bytes = await proc.stderr.read() if proc.stderr else b""
             stderr_msg = stderr_bytes.decode("utf-8", errors="replace").strip()
-            if stderr_msg:
-                logger.error("agy exited with %d: %s", proc.returncode, stderr_msg)
+            logger.error("agy exited with %d: %s", proc.returncode, stderr_msg)
+            raise RuntimeError(f"agy exited with code {proc.returncode}: {stderr_msg or 'unknown error'}")

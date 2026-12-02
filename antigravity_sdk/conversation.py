@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, Generator, List, Optional
-import uuid
 
-from .types import ChatResponse, Event, TextDeltaEvent, ToolCall, Usage
+from .types import ChatResponse, ResultEvent, TextDeltaEvent, ToolCall, Usage
 
 if TYPE_CHECKING:
     from .client import Antigravity, AsyncAntigravity
@@ -66,6 +65,11 @@ class Conversation:
             if isinstance(event, TextDeltaEvent):
                 collected.append(event.text)
                 yield event.text
+            elif isinstance(event, ResultEvent):
+                self.cumulative_usage.input_tokens += event.usage.input_tokens
+                self.cumulative_usage.output_tokens += event.usage.output_tokens
+                self.cumulative_usage.thinking_tokens += event.usage.thinking_tokens
+                self.cumulative_usage.total_tokens += event.usage.total_tokens
         self.history.append({"role": "assistant", "content": "".join(collected)})
 
 
@@ -126,4 +130,9 @@ class AsyncConversation:
             if isinstance(event, TextDeltaEvent):
                 collected.append(event.text)
                 yield event.text
+            elif isinstance(event, ResultEvent):
+                self.cumulative_usage.input_tokens += event.usage.input_tokens
+                self.cumulative_usage.output_tokens += event.usage.output_tokens
+                self.cumulative_usage.thinking_tokens += event.usage.thinking_tokens
+                self.cumulative_usage.total_tokens += event.usage.total_tokens
         self.history.append({"role": "assistant", "content": "".join(collected)})

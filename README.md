@@ -26,9 +26,11 @@ cd antigravity-sdk
 pip install -e .
 # Or with bridge server dependencies:
 pip install -e ".[bridge]"
+# Or with bridge + openai client:
+pip install -e ".[all]"
 ```
 
-*(Ensure `agy` is installed and logged in on your machine)*
+*(Ensure `agy` is installed and authenticated on your machine: run `agy --version` to verify.)*
 
 ---
 
@@ -60,7 +62,26 @@ for token in client.stream("Write a haiku about midnight hacking."):
 print()
 ```
 
-#### Stateful Multi-Turn Conversations
+#### Async Client
+
+```python
+import asyncio
+from antigravity_sdk import AsyncAntigravity
+
+async def main():
+    client = AsyncAntigravity()
+    resp = await client.chat("Summarize what this repo does in one sentence.")
+    print(resp.text)
+
+asyncio.run(main())
+```
+
+#### CLI (`agy-sdk`)
+
+```bash
+agy-sdk chat "Explain this repository"
+agy-sdk serve --port 8090
+```
 
 ```python
 from antigravity_sdk import Antigravity

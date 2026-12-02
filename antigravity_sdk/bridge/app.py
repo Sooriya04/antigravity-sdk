@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import logging
-from fastapi import FastAPI
+import os
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from .routes import router
 
 logging.basicConfig(
@@ -16,13 +18,29 @@ app = FastAPI(
     version="0.1.0",
 )
 
+_cors_origins = [
+    o.strip()
+    for o in os.environ.get("AGY_BRIDGE_CORS_ORIGINS", "*").split(",")
+    if o.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def optional_bearer_auth(request: Request, call_next):
+    api_key = os.environ.get("AGY_BRIDGE_API_KEY")
+    if api_key and request.url.path not in ("/health", "/"):
+        auth = request.headers.get("Authorization", "")
+        if auth != f"Bearer {api_key}":
+            return JSONResponse(status_code=401, content={"error": "Unauthorized"})
+    return await call_next(request)
 
 app.include_router(router)
 

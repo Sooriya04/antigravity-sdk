@@ -1,4 +1,6 @@
+import asyncio
 import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi.testclient import TestClient
 
 from antigravity_sdk.process import find_agy_binary
@@ -10,6 +12,7 @@ from antigravity_sdk.bridge.routes import (
     is_ephemeral_request,
     extract_prompt_and_conversation,
     _session_map,
+    _system_hashes,
 )
 from antigravity_sdk.bridge.models import ChatCompletionRequest, ChatMessage
 from antigravity_sdk.bridge.app import app
@@ -68,18 +71,73 @@ class TestAntigravitySDK(unittest.TestCase):
     def test_system_prompt_preservation_on_resume(self):
         # Simulate active session
         _session_map["test_session"] = "mock_conv_123"
+        _system_hashes.pop("test_session", None)
         req = ChatCompletionRequest(
             messages=[
                 ChatMessage(role="system", content="You are Barb."),
                 ChatMessage(role="user", content="Hello"),
             ]
         )
-        prompt, target_conv, session_key, ephemeral = extract_prompt_and_conversation(
+        prompt, target_conv, session_key, ephemeral, pending_hash = extract_prompt_and_conversation(
             req, {"x-conversation-id": "test_session"}
         )
         self.assertEqual(target_conv, "mock_conv_123")
         self.assertIn("System Context & Instructions:\nYou are Barb.", prompt)
         self.assertIn("User: Hello", prompt)
+        self.assertTrue(pending_hash)
+
+        # Hash is NOT committed until turn succeeds
+        self.assertNotIn("test_session", _system_hashes)
+        _system_hashes["test_session"] = pending_hash
+
+        # Unchanged system prompt on next turn sends only user message
+        req2 = ChatCompletionRequest(
+            messages=[
+                ChatMessage(role="system", content="You are Barb."),
+                ChatMessage(role="user", content="Hello again"),
+            ]
+        )
+        prompt2, _, _, _, pending_hash2 = extract_prompt_and_conversation(
+            req2, {"x-conversation-id": "test_session"}
+        )
+        self.assertEqual(prompt2, "Hello again")
+        self.assertEqual(pending_hash2, "")
+
+        # Changed system prompt triggers refresh
+        req3 = ChatCompletionRequest(
+            messages=[
+                ChatMessage(role="system", content="You are Verity."),
+                ChatMessage(role="user", content="Status?"),
+            ]
+        )
+        prompt3, _, _, _, pending_hash3 = extract_prompt_and_conversation(
+            req3, {"x-conversation-id": "test_session"}
+        )
+        self.assertIn("System Context & Instructions:\nYou are Verity.", prompt3)
+        self.assertIn("User: Status?", prompt3)
+        self.assertTrue(pending_hash3)
+
+    def test_run_agy_stream_raises_on_nonzero_exit(self):
+        from antigravity_sdk.process import run_agy_stream
+
+        mock_proc = MagicMock()
+        mock_proc.returncode = 1
+        mock_proc.stdin = MagicMock()
+        mock_proc.stdin.drain = AsyncMock()
+        mock_proc.stdout = MagicMock()
+        mock_proc.stdout.readline = AsyncMock(return_value=b"")
+        mock_proc.stderr = MagicMock()
+        mock_proc.stderr.read = AsyncMock(return_value=b"auth failed")
+        mock_proc.wait = AsyncMock(return_value=1)
+
+        async def _run():
+            with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=mock_proc)):
+                async for _ in run_agy_stream("hello", agy_path="/usr/bin/agy"):
+                    pass
+
+        with self.assertRaises(RuntimeError) as ctx:
+            asyncio.run(_run())
+        self.assertIn("auth failed", str(ctx.exception))
 
     def test_bridge_api_endpoints(self):
         client = TestClient(app)
@@ -94,7 +152,7 @@ class TestAntigravitySDK(unittest.TestCase):
         data = res.json()["data"]
         self.assertTrue(len(data) > 0)
         ids = [m["id"] for m in data]
-        self.assertIn("gemini-3.8-flash-low", ids)
+        self.assertIn("gemini-4-hydrogen-low", ids)
 
         # Conversations
         res = client.get("/v1/conversations")
