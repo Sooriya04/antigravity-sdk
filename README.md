@@ -1,5 +1,8 @@
 # Antigravity SDK (`antigravity-sdk`)
 
+> [!IMPORTANT]
+> **Terms & Acceptable Use:** This SDK is an independent MIT-licensed wrapper around the official, unmodified **Antigravity (`agy`) CLI**. By using it, you are responsible for complying with **Google Antigravity's Terms of Service** (enforced by Antigravity, not by this project). Do not use this SDK or `agy-bridge` for credential/OAuth harvesting, quota pooling or reselling across multiple users, or bypassing rate limits — violating Antigravity's policy may result in Antigravity account suspension or ban.
+
 A lightweight, powerful Python SDK and drop-in OpenAI-compatible bridge server wrapping the **Antigravity (`agy`) CLI** in headless mode.
 
 Bring the full agentic capabilities of Antigravity—including Gemini 3.8 Flash, Claude Sonnet 4.6, subagents, and filesystem/terminal tools—into any Python application, Discord bot, Hermes Gateway, or standard OpenAI client.
