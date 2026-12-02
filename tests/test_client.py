@@ -159,6 +159,72 @@ class TestAntigravitySDK(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertIn("sessions", res.json())
 
+    def test_async_client_chat_aggregates_events(self):
+        from antigravity_sdk.client import AsyncAntigravity
+        from antigravity_sdk.types import ResultEvent, TextDeltaEvent, ToolCallEvent, ToolResultEvent, Usage
+
+        async def fake_stream(*args, **kwargs):
+            yield TextDeltaEvent(event_type="text_delta", conversation_id="c-1", text="Hello ")
+            yield ToolCallEvent(
+                event_type="tool_call",
+                conversation_id="c-1",
+                tool_name="run_command",
+                parameters={"cmd": "ls"},
+            )
+            yield ToolResultEvent(
+                event_type="tool_result",
+                conversation_id="c-1",
+                tool_name="run_command",
+                output="ok",
+                duration_seconds=0.1,
+            )
+            yield ResultEvent(
+                event_type="result",
+                conversation_id="c-1",
+                response="Hello world",
+                usage=Usage(input_tokens=5, output_tokens=3, total_tokens=8),
+            )
+
+        with patch("antigravity_sdk.client.run_agy_stream", side_effect=fake_stream):
+            client = AsyncAntigravity(agy_path="/usr/bin/agy")
+            resp = asyncio.run(client.chat("hi"))
+
+        self.assertEqual(resp.text, "Hello ")
+        self.assertEqual(resp.conversation_id, "c-1")
+        self.assertEqual(len(resp.tool_calls), 1)
+        self.assertEqual(resp.tool_calls[0].output, "ok")
+        self.assertEqual(resp.usage.total_tokens, 8)
+
+    def test_bridge_chat_completions_sse(self):
+        from antigravity_sdk.types import ResultEvent, TextDeltaEvent, Usage
+
+        async def fake_stream_events(*args, **kwargs):
+            yield TextDeltaEvent(event_type="text_delta", conversation_id="c-2", text="Hi!")
+            yield ResultEvent(
+                event_type="result",
+                conversation_id="c-2",
+                response="Hi!",
+                usage=Usage(input_tokens=2, output_tokens=1, total_tokens=3),
+            )
+
+        mock_client = MagicMock()
+        mock_client.stream_events = fake_stream_events
+
+        with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
+            client = TestClient(app)
+            res = client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "gemini-4-hydrogen-low",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                },
+            )
+
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("Hi!", res.text)
+        self.assertIn("data: [DONE]", res.text)
+
 
 if __name__ == "__main__":
     unittest.main()
