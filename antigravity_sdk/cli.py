@@ -1,3 +1,5 @@
+"""Command-line interface (`agy-sdk`) for chatting, listing models, and launching the bridge."""
+
 from __future__ import annotations
 
 import argparse

@@ -1,3 +1,8 @@
+"""Stateful multi-turn conversation wrappers (`Conversation` and `AsyncConversation`).
+
+Tracks `conversation_id`, message `history`, `cumulative_usage`, and `tool_calls` across turns.
+"""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, Generator, List, Optional

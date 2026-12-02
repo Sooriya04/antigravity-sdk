@@ -1,3 +1,10 @@
+"""Synchronous and asynchronous Python clients for Antigravity.
+
+Key classes:
+- `AsyncAntigravity`: Async client (`chat`, `stream`, `stream_events`, `list_models`, `conversation`).
+- `Antigravity`: Sync wrapper around `AsyncAntigravity` for scripts and CLI usage.
+"""
+
 from __future__ import annotations
 
 import asyncio

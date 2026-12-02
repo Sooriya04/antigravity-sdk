@@ -1,3 +1,5 @@
+"""FastAPI application setup for the Antigravity OpenAI Bridge (`CORS`, optional Bearer auth, health check)."""
+
 from __future__ import annotations
 
 import logging

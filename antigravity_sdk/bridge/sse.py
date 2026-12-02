@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Optional
+from typing import Optional, Any
 
 
 def format_sse_chunk(
     chunk_id: str,
     model: str,
     content: Optional[str] = None,
+    role: Optional[str] = None,
     finish_reason: Optional[str] = None,
 ) -> str:
     """Format a single OpenAI chat completion chunk as an SSE event line."""
-    delta = {}
+    delta: dict[str, Any] = {}
+    if role is not None:
+        delta["role"] = role
     if content is not None:
         delta["content"] = content
 

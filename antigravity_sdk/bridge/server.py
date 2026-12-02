@@ -1,3 +1,5 @@
+"""Uvicorn entrypoint (`agy-bridge`) for running the Antigravity OpenAI Bridge server."""
+
 from __future__ import annotations
 
 import argparse

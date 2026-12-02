@@ -1,3 +1,10 @@
+"""Subprocess runner and NDJSON stream parser for the Antigravity (agy) CLI.
+
+Key functions:
+- `find_agy_binary()`: Locate the `agy` executable on PATH or standard install paths.
+- `run_agy_stream()`: Spawn `agy` in headless `--output-format stream-json` mode and yield typed Event objects.
+"""
+
 from __future__ import annotations
 
 import asyncio
