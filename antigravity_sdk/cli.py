@@ -24,7 +24,7 @@ def main():
     # serve
     serve_parser = subparsers.add_parser("serve", help="Start the OpenAI-compatible HTTP bridge server")
     serve_parser.add_argument("--host", default="127.0.0.1", help="Host to bind (default: 127.0.0.1)")
-    serve_parser.add_argument("--port", type=int, default=8090, help="Port to listen on (default: 8090)")
+    serve_parser.add_argument("--port", type=int, default=18790, help="Port to listen on (default: 18790)")
 
     args = parser.parse_args()
 

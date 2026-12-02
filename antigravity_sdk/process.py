@@ -106,8 +106,9 @@ async def run_agy_stream(
 
     try:
         assert proc.stdout is not None
+        line_timeout = float(os.environ.get("AGY_TIMEOUT", "300"))
         while True:
-            line_bytes = await proc.stdout.readline()
+            line_bytes = await asyncio.wait_for(proc.stdout.readline(), timeout=line_timeout)
             if not line_bytes:
                 break
 

@@ -45,9 +45,11 @@ _client: Optional[AsyncAntigravity] = None
 
 from .sessions import (
     _get_session_lock,
+    _session_lock,
     _session_map,
     _system_hashes,
     purge_conversation_artifacts,
+    save_session_map,
     save_session_map_async,
 )
 
@@ -55,7 +57,8 @@ from .sessions import (
 def get_client() -> AsyncAntigravity:
     global _client
     if _client is None:
-        _client = AsyncAntigravity()
+        skip_perms = os.environ.get("AGY_BRIDGE_SKIP_PERMISSIONS", "false").lower() in ("1", "true", "yes")
+        _client = AsyncAntigravity(dangerously_skip_permissions=skip_perms)
     return _client
 
 
@@ -65,7 +68,7 @@ def clean_model_name(model_name: str) -> str:
     if "/" in cleaned:
         cleaned = cleaned.split("/")[-1]
     if cleaned in ("auto", "default", "standard"):
-        return "gemini-3.8-flash-high"
+        return "gemini-4-hydrogen-high"
     return cleaned
 
 
@@ -357,10 +360,11 @@ async def list_conversations():
 @router.post("/v1/conversations/reset")
 async def reset_conversations():
     """Clear all mapped sessions so new requests start a fresh persistent thread."""
-    global _session_map
-    old_cids = list(_session_map.values())
-    _session_map = {}
-    await save_session_map_async(_session_map)
+    async with _session_lock:
+        old_cids = list(_session_map.values())
+        _session_map.clear()
+        _system_hashes.clear()
+        await asyncio.to_thread(save_session_map, _session_map)
     for cid in old_cids:
         await asyncio.to_thread(purge_conversation_artifacts, cid)
     return {"status": "reset", "cleared": len(old_cids)}

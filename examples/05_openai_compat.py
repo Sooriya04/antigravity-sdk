@@ -12,7 +12,7 @@ except ImportError:
 def main():
     # Point client to local Antigravity Bridge
     client = OpenAI(
-        base_url="http://127.0.0.1:8090/v1",
+        base_url="http://127.0.0.1:18790/v1",
         api_key="not-needed",
     )
 

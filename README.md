@@ -1,7 +1,9 @@
 # Antigravity SDK (`antigravity-sdk`)
 
+[README](README.md) | [License](LICENSE) | [Terms and Conditions](TERMS.md)
+
 > [!IMPORTANT]
-> **Terms & Acceptable Use:** This SDK is an independent MIT-licensed wrapper around the official, unmodified **Antigravity (`agy`) CLI**. By using it, you are responsible for complying with **Google Antigravity's Terms of Service** (enforced by Antigravity, not by this project). Do not use this SDK or `agy-bridge` for credential/OAuth harvesting, quota pooling or reselling across multiple users, or bypassing rate limits — violating Antigravity's policy may result in Antigravity account suspension or ban.
+> **Terms & Acceptable Use:** This SDK wraps the official, unmodified **Antigravity (`agy`) CLI**. You are responsible for complying with **Google Antigravity's Terms of Service** ([antigravity.google/terms](https://antigravity.google/terms/), enforced by Antigravity, not this project)—violating them can result in account suspension or ban. See [TERMS.md](TERMS.md) for details.
 
 A lightweight, powerful Python SDK and drop-in OpenAI-compatible bridge server wrapping the **Antigravity (`agy`) CLI** in headless mode.
 
@@ -15,7 +17,7 @@ Bring the full agentic capabilities of Antigravity—including Gemini 3.8 Flash,
 - 🌊 **Real-Time Token Streaming**: True SSE & generator streaming directly from `agy`'s NDJSON output.
 - 🛠️ **Agent Tool Interception**: Inspect and react to tool execution events (`run_command`, `view_file`, etc.) in real time.
 - 🧵 **Multi-Turn Sessions**: Stateful `Conversation` tracking with automatic UUID mapping and token accounting.
-- 🌐 **Drop-in OpenAI Bridge Server**: Run `agy-bridge --port 8090` to expose `/v1/chat/completions` and `/v1/models` to any OpenAI client or router.
+- 🌐 **Drop-in OpenAI Bridge Server**: Run `agy-bridge --port 18790` to expose `/v1/chat/completions` and `/v1/models` to any OpenAI client or router.
 
 ---
 
@@ -83,7 +85,7 @@ asyncio.run(main())
 
 ```bash
 agy-sdk chat "Explain this repository"
-agy-sdk serve --port 8090
+agy-sdk serve --port 18790
 ```
 
 ```python
@@ -122,11 +124,11 @@ for event in client.stream_events("List the current directory contents."):
 Start the local bridge to expose an OpenAI-compatible REST API:
 
 ```bash
-# Start server on default port 8090
-agy-bridge --port 8090
+# Start server on default port 18790
+agy-bridge --port 18790
 
 # Or via python module:
-python3 -m antigravity_sdk.bridge.server --port 8090
+python3 -m antigravity_sdk.bridge.server --port 18790
 ```
 
 ### Supported Endpoints
@@ -142,7 +144,7 @@ python3 -m antigravity_sdk.bridge.server --port 8090
 from openai import OpenAI
 
 client = OpenAI(
-    base_url="http://127.0.0.1:8090/v1",
+    base_url="http://127.0.0.1:18790/v1",
     api_key="not-needed",
 )
 
