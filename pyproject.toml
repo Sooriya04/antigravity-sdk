@@ -27,7 +27,15 @@ all = [
     "uvicorn>=0.23.0",
     "openai>=1.0.0",
 ]
+dev = [
+    "pytest>=7.0.0",
+    "httpx>=0.24.0",
+]
 
 [project.scripts]
 agy-sdk = "antigravity_sdk.cli:main"
 agy-bridge = "antigravity_sdk.bridge.server:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
