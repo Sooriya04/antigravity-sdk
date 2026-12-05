@@ -16,6 +16,8 @@ def main():
     chat_parser.add_argument("prompt", help="Prompt text to send")
     chat_parser.add_argument("-m", "--model", default=None, help="Model name")
     chat_parser.add_argument("-c", "--conversation", default=None, help="Conversation ID to resume")
+    chat_parser.add_argument("--effort", default=None, help="Reasoning effort level")
+    chat_parser.add_argument("--add-dir", action="append", dest="add_dirs", default=None, help="Additional directory to grant read access")
     chat_parser.add_argument("--no-stream", action="store_true", help="Wait for full response instead of streaming")
 
     # models
@@ -31,10 +33,20 @@ def main():
     if args.subcommand == "chat":
         client = Antigravity(default_model=args.model)
         if args.no_stream:
-            resp = client.chat(prompt=args.prompt, conversation_id=args.conversation)
+            resp = client.chat(
+                prompt=args.prompt,
+                conversation_id=args.conversation,
+                effort=args.effort,
+                add_dirs=args.add_dirs,
+            )
             print(resp.text)
         else:
-            for token in client.stream(prompt=args.prompt, conversation_id=args.conversation):
+            for token in client.stream(
+                prompt=args.prompt,
+                conversation_id=args.conversation,
+                effort=args.effort,
+                add_dirs=args.add_dirs,
+            ):
                 sys.stdout.write(token)
                 sys.stdout.flush()
             sys.stdout.write("\n")
