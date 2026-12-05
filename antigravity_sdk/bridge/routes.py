@@ -9,11 +9,14 @@ Endpoints:
 
 from __future__ import annotations
 
+import base64
+import binascii
 import glob
 import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -72,8 +75,15 @@ def clean_model_name(model_name: str) -> str:
     return cleaned
 
 
+_DATA_IMAGE_RE = re.compile(
+    r"^data:image/(png|jpeg|jpg|webp|gif);base64,(.+)$",
+    re.IGNORECASE | re.DOTALL,
+)
+_MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+
 def extract_content_text(content: Any) -> str:
-    """Extract plain text string from str or OpenAI content blocks list."""
+    """Extract plain text string from str or OpenAI content blocks list (pure, no disk I/O)."""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -84,6 +94,8 @@ def extract_content_text(content: Any) -> str:
             elif isinstance(item, dict):
                 if item.get("type") == "text" and "text" in item:
                     parts.append(str(item["text"]))
+                elif item.get("type") == "image_url":
+                    parts.append("[Image]")
                 elif "content" in item:
                     parts.append(str(item["content"]))
                 else:
@@ -92,6 +104,40 @@ def extract_content_text(content: Any) -> str:
                 parts.append(str(item))
         return " ".join(parts)
     return str(content) if content is not None else ""
+
+
+def extract_content_with_images(content: Any, image_dir_holder: List[str]) -> str:
+    """Extract text and decode base64 image_url blocks into a per-request temp directory."""
+    if not isinstance(content, list):
+        return extract_content_text(content)
+
+    parts = []
+    for item in content:
+        if isinstance(item, dict) and item.get("type") == "image_url":
+            url = (item.get("image_url") or {}).get("url", "")
+            m = _DATA_IMAGE_RE.match(url.strip())
+            if m:
+                ext = "jpg" if m.group(1).lower() == "jpeg" else m.group(1).lower()
+                b64_data = m.group(2).strip()
+                if len(b64_data) * 3 // 4 > _MAX_IMAGE_BYTES:
+                    raise HTTPException(status_code=413, detail="Image exceeds 20 MB limit")
+                try:
+                    raw = base64.b64decode(b64_data, validate=True)
+                except (binascii.Error, ValueError):
+                    raise HTTPException(status_code=400, detail="Invalid base64 image data")
+                if not image_dir_holder:
+                    image_dir_holder.append(tempfile.mkdtemp(prefix="agy_img_"))
+                img_path = os.path.join(image_dir_holder[0], f"img_{len(parts)}.{ext}")
+                with open(img_path, "wb") as f:
+                    f.write(raw)
+                parts.append(f"[Attached image: {img_path}]")
+            elif url.startswith(("http://", "https://")):
+                parts.append(f"[Image URL: {url}]")
+            else:
+                parts.append("[Image]")
+        else:
+            parts.append(extract_content_text([item]) if isinstance(item, dict) else str(item))
+    return " ".join(parts)
 
 
 def is_ephemeral_request(req: ChatCompletionRequest) -> bool:
@@ -111,6 +157,7 @@ def is_ephemeral_request(req: ChatCompletionRequest) -> bool:
 def extract_prompt_and_conversation(
     req: ChatCompletionRequest,
     headers: Dict[str, str],
+    image_dir_holder: Optional[List[str]] = None,
 ) -> tuple[str, Optional[str], str, bool, str]:
     """Determine the prompt string, target conversation ID, session key, ephemeral flag, and pending system hash."""
     if not req.messages:
@@ -144,7 +191,11 @@ def extract_prompt_and_conversation(
     if target_conv_id:
         # If resuming an ongoing agy conversation:
         last_msg = req.messages[-1]
-        last_text = extract_content_text(last_msg.content)
+        last_text = (
+            extract_content_with_images(last_msg.content, image_dir_holder)
+            if image_dir_holder is not None
+            else extract_content_text(last_msg.content)
+        )
 
         # Only resend system context when new or changed; committed after turn succeeds
         if len(req.messages) > 1 and sys_text and _system_hashes.get(session_key) != sys_hash:
@@ -157,12 +208,20 @@ def extract_prompt_and_conversation(
             pending_sys_hash = sys_hash
         # Initial turn or ephemeral: build the context cleanly
         if len(req.messages) == 1:
-            prompt = extract_content_text(req.messages[0].content)
+            prompt = (
+                extract_content_with_images(req.messages[0].content, image_dir_holder)
+                if image_dir_holder is not None
+                else extract_content_text(req.messages[0].content)
+            )
         else:
             parts = []
             for msg in req.messages:
                 role = msg.role.capitalize()
-                content = extract_content_text(msg.content)
+                content = (
+                    extract_content_with_images(msg.content, image_dir_holder)
+                    if image_dir_holder is not None
+                    else extract_content_text(msg.content)
+                )
                 parts.append(f"{role}: {content}")
             prompt = "\n".join(parts)
 
@@ -205,8 +264,9 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     """OpenAI-compatible chat completion endpoint supporting persistent session reuse and artifact pruning."""
     client = get_client()
     model = clean_model_name(req.model)
+    image_dir_holder: List[str] = []
     prompt, target_conv_id, session_key, ephemeral, pending_sys_hash = extract_prompt_and_conversation(
-        req, dict(request.headers)
+        req, dict(request.headers), image_dir_holder=image_dir_holder
     )
 
     chat_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
@@ -236,6 +296,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                         model=model,
                         cwd=req.cwd,
                         effort=req.effort,
+                        add_dirs=image_dir_holder or None,
                     ):
                         if await request.is_disconnected():
                             logger.info("Client disconnected from stream for session %s, aborting", session_key)
@@ -294,6 +355,9 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     finish_reason="error",
                 )
                 yield format_sse_done()
+            finally:
+                if image_dir_holder:
+                    shutil.rmtree(image_dir_holder[0], ignore_errors=True)
 
         return StreamingResponse(
             event_generator(),
@@ -320,6 +384,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                 model=model,
                 cwd=req.cwd,
                 effort=req.effort,
+                add_dirs=image_dir_holder or None,
             )
 
             if resp.conversation_id and not ephemeral:

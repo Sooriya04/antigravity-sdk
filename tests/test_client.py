@@ -20,8 +20,9 @@ from antigravity_sdk.bridge.app import app
 
 class TestAntigravitySDK(unittest.TestCase):
     def test_find_agy_binary(self):
-        binary = find_agy_binary()
-        self.assertTrue(binary.endswith("agy"))
+        with patch("shutil.which", return_value="/usr/local/bin/agy"):
+            binary = find_agy_binary()
+            self.assertTrue(binary.endswith("agy"))
 
     def test_usage_from_dict(self):
         data = {
@@ -140,24 +141,31 @@ class TestAntigravitySDK(unittest.TestCase):
         self.assertIn("auth failed", str(ctx.exception))
 
     def test_bridge_api_endpoints(self):
-        client = TestClient(app)
-        # Health check
-        res = client.get("/health")
-        self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.json()["status"], "ok")
+        async def fake_list_models():
+            return ["gemini-4-hydrogen-low"]
 
-        # Models
-        res = client.get("/v1/models")
-        self.assertEqual(res.status_code, 200)
-        data = res.json()["data"]
-        self.assertTrue(len(data) > 0)
-        ids = [m["id"] for m in data]
-        self.assertIn("gemini-4-hydrogen-low", ids)
+        mock_client = MagicMock()
+        mock_client.list_models = fake_list_models
 
-        # Conversations
-        res = client.get("/v1/conversations")
-        self.assertEqual(res.status_code, 200)
-        self.assertIn("sessions", res.json())
+        with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
+            client = TestClient(app)
+            # Health check
+            res = client.get("/health")
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()["status"], "ok")
+
+            # Models
+            res = client.get("/v1/models")
+            self.assertEqual(res.status_code, 200)
+            data = res.json()["data"]
+            self.assertTrue(len(data) > 0)
+            ids = [m["id"] for m in data]
+            self.assertIn("gemini-4-hydrogen-low", ids)
+
+            # Conversations
+            res = client.get("/v1/conversations")
+            self.assertEqual(res.status_code, 200)
+            self.assertIn("sessions", res.json())
 
     def test_async_client_chat_aggregates_events(self):
         from antigravity_sdk.client import AsyncAntigravity
@@ -224,6 +232,32 @@ class TestAntigravitySDK(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertIn("Hi!", res.text)
         self.assertIn("data: [DONE]", res.text)
+
+    def test_bridge_base64_image_extraction(self):
+        import base64
+        import os
+        import shutil
+        from antigravity_sdk.bridge.routes import extract_content_with_images
+
+        b64_png = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode("ascii")
+        holder = []
+        try:
+            text = extract_content_with_images(
+                [
+                    {"type": "text", "text": "Describe this:"},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_png}"}},
+                ],
+                holder,
+            )
+            self.assertIn("Describe this:", text)
+            self.assertIn("[Attached image:", text)
+            self.assertEqual(len(holder), 1)
+            img_files = os.listdir(holder[0])
+            self.assertEqual(len(img_files), 1)
+            self.assertTrue(img_files[0].endswith(".png"))
+        finally:
+            if holder:
+                shutil.rmtree(holder[0], ignore_errors=True)
 
 
 if __name__ == "__main__":
