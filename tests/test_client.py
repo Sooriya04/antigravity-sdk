@@ -259,6 +259,21 @@ class TestAntigravitySDK(unittest.TestCase):
             if holder:
                 shutil.rmtree(holder[0], ignore_errors=True)
 
+    def test_bridge_delete_conversation(self):
+        _session_map["test-sess"] = "cid-test-123"
+        _system_hashes["test-sess"] = "hash-123"
+        with patch("antigravity_sdk.bridge.routes.save_session_map"), patch(
+            "antigravity_sdk.bridge.routes.purge_conversation_artifacts"
+        ) as mock_purge:
+            client = TestClient(app)
+            res = client.delete("/v1/conversations/test-sess")
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()["conversation_id"], "cid-test-123")
+            mock_purge.assert_called_once_with("cid-test-123")
+
+            res_404 = client.delete("/v1/conversations/test-sess")
+            self.assertEqual(res_404.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

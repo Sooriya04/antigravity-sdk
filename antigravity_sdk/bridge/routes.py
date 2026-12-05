@@ -433,3 +433,17 @@ async def reset_conversations():
     for cid in old_cids:
         await asyncio.to_thread(purge_conversation_artifacts, cid)
     return {"status": "reset", "cleared": len(old_cids)}
+
+
+@router.delete("/v1/conversations/{session_key}")
+async def delete_conversation(session_key: str):
+    """Reset a single session mapping and purge its conversation artifacts."""
+    async with _get_session_lock(session_key):
+        async with _session_lock:
+            cid = _session_map.pop(session_key, None)
+            _system_hashes.pop(session_key, None)
+            if cid is None:
+                raise HTTPException(status_code=404, detail=f"Session '{session_key}' not found")
+            await asyncio.to_thread(save_session_map, _session_map)
+    await asyncio.to_thread(purge_conversation_artifacts, cid)
+    return {"status": "deleted", "session_key": session_key, "conversation_id": cid}
