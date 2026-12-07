@@ -21,7 +21,7 @@ from typing import Dict
 logger = logging.getLogger("antigravity.bridge.sessions")
 
 SESSION_FILE = os.path.expanduser(
-    os.environ.get("AGY_BRIDGE_SESSION_FILE", "~/.hermes/bridge_sessions.json")
+    os.environ.get("AGY_BRIDGE_SESSION_FILE", "~/.antigravity/bridge_sessions.json")
 )
 _session_lock = asyncio.Lock()
 

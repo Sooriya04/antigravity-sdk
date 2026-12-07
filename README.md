@@ -7,7 +7,7 @@
 
 A lightweight, powerful Python SDK and drop-in OpenAI-compatible bridge server wrapping the **Antigravity (`agy`) CLI** in headless mode.
 
-Bring the full agentic capabilities of Antigravity—including Gemini 3.8 Flash, Claude Sonnet 4.6, subagents, and filesystem/terminal tools—into any Python application, Discord bot, Hermes Gateway, or standard OpenAI client.
+Bring the full agentic capabilities of Antigravity—including Gemini 3.8 Flash, Claude Sonnet 4.6, subagents, and filesystem/terminal tools—into any Python application, agentic workflow, or standard OpenAI client.
 
 ---
 

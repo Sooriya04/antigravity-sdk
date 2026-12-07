@@ -12,7 +12,7 @@ license = "MIT"
 authors = [
     { name = "Barbara Vane & Sooriya", email = "barbaravane2703@gmail.com" }
 ]
-keywords = ["antigravity", "agy", "agent", "llm", "openai-bridge", "hermes", "discord"]
+keywords = ["antigravity", "agy", "agent", "llm", "openai-bridge", "sdk"]
 dependencies = [
     "pydantic>=2.0.0",
 ]
