@@ -171,6 +171,7 @@ antigravity-sdk/
 │   ├── __init__.py          # Public exports
 │   ├── client.py            # Antigravity & AsyncAntigravity clients
 │   ├── conversation.py      # Stateful Conversation classes
+│   ├── errors.py            # Typed exception hierarchy
 │   ├── process.py           # Subprocess & stream-json NDJSON parser
 │   ├── types.py             # Event, Usage, and Response dataclasses
 │   ├── cli.py               # agy-sdk CLI entrypoint
@@ -179,7 +180,9 @@ antigravity-sdk/
 │       ├── models.py        # Pydantic OpenAI schemas
 │       ├── routes.py        # /v1 API routes
 │       ├── server.py        # Uvicorn launcher
-│       └── sse.py           # SSE formatter
+│       ├── sessions.py      # Session persistence, locks, TTL/LRU pruning
+│       ├── sse.py           # SSE formatter
+│       └── web.py           # Headless chat web UI
 ├── examples/
 │   ├── 01_simple_chat.py
 │   ├── 02_streaming.py
@@ -187,10 +190,12 @@ antigravity-sdk/
 │   ├── 04_multi_turn.py
 │   └── 05_openai_compat.py
 └── tests/
-    └── test_client.py
+    ├── test_client.py
+    ├── test_edge_cases.py
+    └── test_errors.py
 ```
 
 ---
 
-## 📜 License
-MIT License. Crafted with 🦇 by Barbara Vane & Sooriya.
+## License
+MIT License. See [LICENSE](LICENSE) for details.

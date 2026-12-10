@@ -12,6 +12,13 @@ import os
 import shutil
 from typing import AsyncGenerator, Generator, List, Optional
 
+from .errors import (
+    AgentExecutionError,
+    BinaryNotFoundError,
+    ProcessStartError,
+    ProcessTimeoutError,
+    classify_process_exit,
+)
 from .process import find_agy_binary, run_agy_stream
 from .conversation import Conversation, AsyncConversation
 from .types import (
@@ -111,6 +118,7 @@ class AsyncAntigravity:
             model=model,
             cwd=cwd,
             effort=effort,
+            add_dirs=add_dirs,
         ):
             if event.conversation_id:
                 conv_id = event.conversation_id
@@ -141,6 +149,13 @@ class AsyncAntigravity:
                 final_usage = event.usage
                 if event.response and not collected_text:
                     collected_text.append(event.response)
+                if status and status.upper() != "SUCCESS":
+                    raise AgentExecutionError(
+                        f"agy turn failed with status '{status}'",
+                        status=status,
+                        conversation_id=conv_id or None,
+                        response="".join(collected_text),
+                    )
 
         full_text = "".join(collected_text) if collected_text else ""
         return ChatResponse(
@@ -154,16 +169,32 @@ class AsyncAntigravity:
 
     async def list_models(self) -> List[str]:
         """Fetch list of supported Antigravity models."""
-        proc = await asyncio.create_subprocess_exec(
-            self.agy_path,
-            "models",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await proc.communicate()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                self.agy_path,
+                "models",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError as exc:
+            raise BinaryNotFoundError(f"Could not execute agy binary at '{self.agy_path}'.") from exc
+        except OSError as exc:
+            raise ProcessStartError(f"Failed to start 'agy models': {exc}") from exc
+
+        timeout = float(os.environ.get("AGY_TIMEOUT", "300"))
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError as exc:
+            proc.kill()
+            await proc.wait()
+            raise ProcessTimeoutError(
+                f"agy models timed out after {timeout:g}s",
+                timeout_seconds=timeout,
+            ) from exc
+
         if proc.returncode != 0:
             err = stderr.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"agy models exited with code {proc.returncode}: {err or 'unknown error'}")
+            raise classify_process_exit(proc.returncode or 1, err, command="agy models")
         output = stdout.decode("utf-8", errors="replace")
 
         models: List[str] = []

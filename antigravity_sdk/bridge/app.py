@@ -7,6 +7,7 @@ import os
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from ..errors import AntigravityError
 from .routes import router
 
 logging.basicConfig(
@@ -45,6 +46,11 @@ async def optional_bearer_auth(request: Request, call_next):
     return await call_next(request)
 
 app.include_router(router)
+
+
+@app.exception_handler(AntigravityError)
+async def antigravity_error_handler(_request: Request, exc: AntigravityError) -> JSONResponse:
+    return JSONResponse(status_code=exc.http_status, content=exc.to_openai_error())
 
 
 @app.get("/health")

@@ -83,9 +83,8 @@ class TestAntigravitySDK(unittest.TestCase):
             req, {"x-conversation-id": "test_session"}
         )
         self.assertEqual(target_conv, "mock_conv_123")
-        self.assertIn("System Context & Instructions:\nYou are Barb.", prompt)
-        self.assertIn("User: Hello", prompt)
-        self.assertTrue(pending_hash)
+        self.assertEqual(prompt, "Hello")
+        self.assertEqual(pending_hash, "")
 
         # Hash is NOT committed until turn succeeds
         self.assertNotIn("test_session", _system_hashes)
@@ -114,9 +113,8 @@ class TestAntigravitySDK(unittest.TestCase):
         prompt3, _, _, _, pending_hash3 = extract_prompt_and_conversation(
             req3, {"x-conversation-id": "test_session"}
         )
-        self.assertIn("System Context & Instructions:\nYou are Verity.", prompt3)
-        self.assertIn("User: Status?", prompt3)
-        self.assertTrue(pending_hash3)
+        self.assertEqual(prompt3, "Status?")
+        self.assertEqual(pending_hash3, "")
 
     def test_run_agy_stream_raises_on_nonzero_exit(self):
         from antigravity_sdk.process import run_agy_stream

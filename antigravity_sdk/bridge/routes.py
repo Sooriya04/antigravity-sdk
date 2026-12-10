@@ -28,6 +28,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..client import AsyncAntigravity
+from ..errors import AntigravityError, EmptyResponseError
 from ..types import ResultEvent, TextDeltaEvent, ToolCallEvent, ToolResultEvent
 from .models import (
     ChatCompletionRequest,
@@ -394,10 +395,19 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
 
                 # Clean up if this was a one-off ephemeral task
                 if ephemeral and created_conv_id:
-                    purge_conversation_artifacts(created_conv_id)
+                    await asyncio.to_thread(purge_conversation_artifacts, created_conv_id)
 
+            except AntigravityError as e:
+                logger.error("Antigravity error during streaming (%s): %s", e.error_code, e)
+                yield format_sse_chunk(
+                    chunk_id=chat_id,
+                    model=req.model,
+                    content=f"\n[Error ({e.error_code}): {e.message}]",
+                    finish_reason="error",
+                )
+                yield format_sse_done()
             except Exception as e:
-                logger.error("Error during streaming: %s", e, exc_info=True)
+                logger.error("Unexpected error during streaming: %s", e, exc_info=True)
                 yield format_sse_chunk(
                     chunk_id=chat_id,
                     model=req.model,
@@ -454,15 +464,19 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     await asyncio.to_thread(purge_conversation_artifacts, old_cid)
             if not ephemeral and commit_hash:
                 _system_hashes[session_key] = commit_hash
-    except RuntimeError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+    finally:
+        if image_dir_holder:
+            shutil.rmtree(image_dir_holder[0], ignore_errors=True)
 
     if resp.conversation_id and ephemeral:
-        purge_conversation_artifacts(resp.conversation_id)
+        await asyncio.to_thread(purge_conversation_artifacts, resp.conversation_id)
 
     if not resp.text:
         logger.warning("Empty non-streaming response from agy for session %s (model=%s)", session_key, model)
-        raise HTTPException(status_code=502, detail="Empty response from agy")
+        raise EmptyResponseError(
+            "Empty response from agy",
+            conversation_id=resp.conversation_id or None,
+        )
 
     return ChatCompletionResponse(
         id=chat_id,

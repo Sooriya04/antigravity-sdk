@@ -5,6 +5,20 @@ Unified Python SDK and drop-in OpenAI-compatible server for the Antigravity (agy
 
 from .client import Antigravity, AsyncAntigravity
 from .conversation import Conversation, AsyncConversation
+from .errors import (
+    AgentExecutionError,
+    AntigravityError,
+    AuthenticationError,
+    BinaryNotFoundError,
+    EmptyResponseError,
+    InvalidConfigurationError,
+    ModelNotFoundError,
+    ProcessExitError,
+    ProcessStartError,
+    ProcessTimeoutError,
+    RateLimitError,
+    StreamProtocolError,
+)
 from .types import (
     ChatResponse,
     Event,
@@ -24,6 +38,18 @@ __all__ = [
     "AsyncAntigravity",
     "Conversation",
     "AsyncConversation",
+    "AntigravityError",
+    "BinaryNotFoundError",
+    "InvalidConfigurationError",
+    "ProcessStartError",
+    "ProcessTimeoutError",
+    "ProcessExitError",
+    "AuthenticationError",
+    "RateLimitError",
+    "ModelNotFoundError",
+    "StreamProtocolError",
+    "AgentExecutionError",
+    "EmptyResponseError",
     "ChatResponse",
     "Usage",
     "ToolCall",

@@ -14,6 +14,14 @@ import os
 import shutil
 from typing import AsyncGenerator, Dict, List, Optional
 
+from .errors import (
+    BinaryNotFoundError,
+    InvalidConfigurationError,
+    ProcessStartError,
+    ProcessTimeoutError,
+    StreamProtocolError,
+    classify_process_exit,
+)
 from .types import (
     Event,
     InitEvent,
@@ -41,7 +49,7 @@ def find_agy_binary() -> str:
         for c in candidates:
             if os.path.isfile(c) and os.access(c, os.X_OK):
                 return c
-        raise FileNotFoundError("Could not find 'agy' executable in PATH or standard directories.")
+        raise BinaryNotFoundError(searched_paths=candidates)
     return binary
 
 
@@ -83,17 +91,34 @@ async def run_agy_stream(
             cmd.extend(["--add-dir", d])
 
     work_dir = cwd or os.getcwd()
+    if cwd and not os.path.isdir(work_dir):
+        raise InvalidConfigurationError(
+            f"Working directory does not exist: {work_dir}",
+            hint="Pass an existing directory to `cwd`.",
+        )
+
+    try:
+        line_timeout = float(os.environ.get("AGY_TIMEOUT", "300"))
+    except ValueError as exc:
+        raise InvalidConfigurationError(f"Invalid AGY_TIMEOUT value: {os.environ.get('AGY_TIMEOUT')}") from exc
+    if line_timeout <= 0:
+        raise InvalidConfigurationError("AGY_TIMEOUT must be greater than 0.")
 
     logger.debug("Spawning agy: %s (cwd=%s)", " ".join(cmd), work_dir)
 
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        cwd=work_dir,
-        limit=10 * 1024 * 1024,
-    )
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=work_dir,
+            limit=10 * 1024 * 1024,
+        )
+    except FileNotFoundError as exc:
+        raise BinaryNotFoundError(f"Could not execute agy binary at '{executable}'.") from exc
+    except OSError as exc:
+        raise ProcessStartError(f"Failed to start agy subprocess: {exc}") from exc
 
     if proc.stdin is not None:
         payload = json.dumps({"event": "user", "message": {"role": "user", "content": prompt}}) + "\n"
@@ -103,12 +128,27 @@ async def run_agy_stream(
 
     stderr_task = asyncio.create_task(proc.stderr.read()) if proc.stderr is not None else None
     current_conv_id: Optional[str] = conversation_id
+    timed_out = False
+    stream_failed = False
 
     try:
         assert proc.stdout is not None
-        line_timeout = float(os.environ.get("AGY_TIMEOUT", "300"))
         while True:
-            line_bytes = await asyncio.wait_for(proc.stdout.readline(), timeout=line_timeout)
+            try:
+                line_bytes = await asyncio.wait_for(proc.stdout.readline(), timeout=line_timeout)
+            except asyncio.TimeoutError as exc:
+                timed_out = True
+                raise ProcessTimeoutError(
+                    f"agy timed out after {line_timeout:g}s waiting for output",
+                    timeout_seconds=line_timeout,
+                    conversation_id=current_conv_id,
+                ) from exc
+            except (asyncio.LimitOverrunError, ValueError) as exc:
+                stream_failed = True
+                raise StreamProtocolError(
+                    f"agy stream output exceeded buffer limit or failed to read: {exc}",
+                    conversation_id=current_conv_id,
+                ) from exc
             if not line_bytes:
                 break
 
@@ -211,8 +251,17 @@ async def run_agy_stream(
         else:
             await proc.wait()
 
-        stderr_bytes = await stderr_task if stderr_task is not None else b""
-        if proc.returncode and proc.returncode not in (0, -15, -9):
+        stderr_bytes = b""
+        if stderr_task is not None:
+            try:
+                stderr_bytes = await asyncio.wait_for(stderr_task, timeout=2.0)
+            except Exception:
+                stderr_task.cancel()
+        if not timed_out and not stream_failed and proc.returncode and proc.returncode not in (0, -15, -9):
             stderr_msg = stderr_bytes.decode("utf-8", errors="replace").strip()
             logger.error("agy exited with %d: %s", proc.returncode, stderr_msg)
-            raise RuntimeError(f"agy exited with code {proc.returncode}: {stderr_msg or 'unknown error'}")
+            raise classify_process_exit(
+                proc.returncode,
+                stderr_msg,
+                conversation_id=current_conv_id,
+            )
