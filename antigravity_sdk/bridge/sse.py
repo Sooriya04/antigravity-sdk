@@ -5,6 +5,7 @@ Serializes chat completion delta chunks, mid-stream errors, and terminal `[DONE]
 
 Functions:
 - format_sse_chunk(): Formats a single `chat.completion.chunk` SSE frame.
+- format_sse_usage_chunk(): Formats the final `usage` SSE frame with empty `choices`.
 - format_sse_error(): Formats an OpenAI-compatible SSE error frame.
 - format_sse_done(): Emits the terminal `data: [DONE]` frame.
 """
@@ -22,6 +23,7 @@ def format_sse_chunk(
     content: Optional[str] = None,
     role: Optional[str] = None,
     finish_reason: Optional[str] = None,
+    created: Optional[int] = None,
 ) -> str:
     """Format a single OpenAI chat completion chunk as an SSE event line."""
     delta: dict[str, Any] = {}
@@ -33,7 +35,7 @@ def format_sse_chunk(
     payload = {
         "id": chunk_id,
         "object": "chat.completion.chunk",
-        "created": int(time.time()),
+        "created": int(time.time()) if created is None else created,
         "model": model,
         "choices": [
             {
@@ -42,6 +44,30 @@ def format_sse_chunk(
                 "finish_reason": finish_reason,
             }
         ],
+    }
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def format_sse_usage_chunk(
+    chunk_id: str,
+    model: str,
+    created: int,
+    prompt_tokens: int,
+    completion_tokens: int,
+    total_tokens: int,
+) -> str:
+    """Format a final OpenAI chat completion usage chunk with empty choices."""
+    payload = {
+        "id": chunk_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [],
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+        },
     }
     return f"data: {json.dumps(payload)}\n\n"
 

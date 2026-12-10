@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 import uuid
 from contextlib import suppress
 from typing import Any, AsyncGenerator, Dict, List, Optional
@@ -27,9 +28,9 @@ from .models import (
     ChatCompletionRequest,
     ChatCompletionResponse,
     ChatCompletionResponseChoice,
-    ChatMessage,
     ModelCard,
     ModelListResponse,
+    ResponseMessage,
     UsageInfo,
 )
 from .prompting import (
@@ -56,7 +57,7 @@ from .sessions import (
     save_session_map_async,
     touch_session,
 )
-from .sse import format_sse_chunk, format_sse_done, format_sse_error
+from .sse import format_sse_chunk, format_sse_done, format_sse_error, format_sse_usage_chunk
 
 logger = logging.getLogger("antigravity.bridge.routes")
 router = APIRouter()
@@ -177,11 +178,14 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
         effective_effort = req.effort if req.effort is not None else cfg.get("effort")
 
         if req.stream:
+            created_ts = int(time.time())
+            include_usage = bool(req.stream_options and req.stream_options.include_usage)
+
             async def event_generator() -> AsyncGenerator[str, None]:
                 created_conv_id: Optional[str] = None
                 text_emitted = False
                 terminal_sent = False
-                yield format_sse_chunk(chunk_id=chat_id, model=req.model, role="assistant")
+                yield format_sse_chunk(chunk_id=chat_id, model=req.model, role="assistant", created=created_ts)
                 try:
                     stream_gen = client.stream_events(
                         prompt=prompt_to_send,
@@ -216,7 +220,12 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                             if isinstance(event, TextDeltaEvent):
                                 if event.text:
                                     text_emitted = True
-                                    yield format_sse_chunk(chunk_id=chat_id, model=req.model, content=event.text)
+                                    yield format_sse_chunk(
+                                        chunk_id=chat_id,
+                                        model=req.model,
+                                        content=event.text,
+                                        created=created_ts,
+                                    )
                             elif isinstance(event, ToolCallEvent):
                                 yield f": agy running tool {event.tool_name}\n\n"
                             elif isinstance(event, ToolResultEvent):
@@ -230,7 +239,12 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                     )
                                 if not text_emitted and event.response:
                                     text_emitted = True
-                                    yield format_sse_chunk(chunk_id=chat_id, model=req.model, content=event.response)
+                                    yield format_sse_chunk(
+                                        chunk_id=chat_id,
+                                        model=req.model,
+                                        content=event.response,
+                                        created=created_ts,
+                                    )
                                 if not text_emitted:
                                     raise EmptyResponseError(
                                         "Empty response from agy",
@@ -245,7 +259,21 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                     reset_epoch=reset_epoch,
                                     ephemeral=ephemeral,
                                 )
-                                yield format_sse_chunk(chunk_id=chat_id, model=req.model, finish_reason="stop")
+                                yield format_sse_chunk(
+                                    chunk_id=chat_id,
+                                    model=req.model,
+                                    finish_reason="stop",
+                                    created=created_ts,
+                                )
+                                if include_usage:
+                                    yield format_sse_usage_chunk(
+                                        chunk_id=chat_id,
+                                        model=req.model,
+                                        created=created_ts,
+                                        prompt_tokens=event.usage.input_tokens,
+                                        completion_tokens=event.usage.output_tokens,
+                                        total_tokens=event.usage.total_tokens,
+                                    )
                                 yield format_sse_done()
                                 terminal_sent = True
                                 break
@@ -349,7 +377,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
         choices=[
             ChatCompletionResponseChoice(
                 index=0,
-                message=ChatMessage(role="assistant", content=resp.text),
+                message=ResponseMessage(role="assistant", content=resp.text),
                 finish_reason="stop",
             )
         ],

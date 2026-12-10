@@ -1,3 +1,14 @@
+"""Pydantic schemas for OpenAI-compatible bridge requests and responses.
+
+Use case:
+Validates incoming `/v1/chat/completions` requests and serializes `/v1/models` and completion responses.
+
+Classes:
+- ChatCompletionRequest / StreamOptions: Request payload schemas.
+- ChatCompletionResponse / ResponseMessage: Assistant completion response schemas.
+- ModelCard / ModelListResponse / UsageInfo: Model listing and token usage schemas.
+"""
+
 from __future__ import annotations
 
 import time
@@ -10,10 +21,21 @@ class ChatMessage(BaseModel):
     content: Union[str, List[Dict[str, Any]]]
 
 
+class ResponseMessage(BaseModel):
+    role: str = "assistant"
+    content: Optional[str] = None
+    refusal: Optional[str] = None
+
+
+class StreamOptions(BaseModel):
+    include_usage: bool = False
+
+
 class ChatCompletionRequest(BaseModel):
     model: str = "gemini-3.8-flash-high"
     messages: List[ChatMessage]
     stream: bool = False
+    stream_options: Optional[StreamOptions] = None
     user: Optional[str] = None
     session_id: Optional[str] = None
     prompt_cache_key: Optional[str] = None
@@ -38,7 +60,7 @@ class ModelListResponse(BaseModel):
 
 class ChatCompletionResponseChoice(BaseModel):
     index: int = 0
-    message: ChatMessage
+    message: ResponseMessage
     finish_reason: str = "stop"
 
 
