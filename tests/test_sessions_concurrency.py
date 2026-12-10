@@ -229,27 +229,28 @@ def test_temp_image_dir_cleaned_up_on_validation_failure(tmp_path, monkeypatch):
     b64_png = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode("ascii")
 
     async def _run():
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            for stream_flag in (False, True):
-                res = await client.post(
-                    "/v1/chat/completions",
-                    headers={"x-session-id": f"bad-img-{stream_flag}"},
-                    json={
-                        "model": "gemini-3.8-flash-high",
-                        "stream": stream_flag,
-                        "messages": [
-                            {
-                                "role": "user",
-                                "content": [
-                                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_png}"}},
-                                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,!!!not_base64!!!"}},
-                                ],
-                            }
-                        ],
-                    },
-                )
-                assert res.status_code == 400
+        with patch("antigravity_sdk.bridge.routes.get_client", return_value=object()):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                for stream_flag in (False, True):
+                    res = await client.post(
+                        "/v1/chat/completions",
+                        headers={"x-session-id": f"bad-img-{stream_flag}"},
+                        json={
+                            "model": "gemini-3.8-flash-high",
+                            "stream": stream_flag,
+                            "messages": [
+                                {
+                                    "role": "user",
+                                    "content": [
+                                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_png}"}},
+                                        {"type": "image_url", "image_url": {"url": "data:image/png;base64,!!!not_base64!!!"}},
+                                    ],
+                                }
+                            ],
+                        },
+                    )
+                    assert res.status_code == 400
 
     asyncio.run(_run())
     assert glob.glob(str(tmp_path / "agy_img_*")) == []
