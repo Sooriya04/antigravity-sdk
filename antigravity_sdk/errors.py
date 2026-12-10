@@ -61,6 +61,14 @@ class InvalidConfigurationError(AntigravityError, ValueError):
     error_code = "invalid_configuration"
 
 
+class UnsupportedParameterError(InvalidConfigurationError):
+    """Raised when an unsupported OpenAI request parameter is supplied."""
+
+    http_status = 400
+    error_type = "invalid_request_error"
+    error_code = "unsupported_parameter"
+
+
 class ProcessStartError(AntigravityError):
     """Raised when spawning the `agy` subprocess fails."""
 

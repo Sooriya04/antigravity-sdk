@@ -18,12 +18,34 @@ import os
 import re
 import shutil
 import tempfile
+import uuid
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
+from ..errors import UnsupportedParameterError
 from .models import ChatCompletionRequest
 from .sessions import _session_map, _system_hashes
+
+_KNOWN_MODEL_PREFIXES = ("antigravity-bridge/", "antigravity/", "ag/")
+_MODEL_ALIASES = {
+    "auto": "gemini-4-hydrogen-high",
+}
+_UNSUPPORTED_PARAMETERS = (
+    "temperature",
+    "max_tokens",
+    "max_completion_tokens",
+    "top_p",
+    "stop",
+    "n",
+    "seed",
+    "presence_penalty",
+    "frequency_penalty",
+    "response_format",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+)
 
 _DATA_IMAGE_RE = re.compile(
     r"^data:image/(png|jpeg|jpg|webp|gif);base64,(.+)$",
@@ -39,14 +61,28 @@ def cleanup_image_dir(image_dir_holder: Optional[List[str]]) -> None:
         image_dir_holder.clear()
 
 
+def validate_request_parameters(req: ChatCompletionRequest) -> None:
+    """Reject OpenAI parameters that agy cannot honor with an explicit 400 error."""
+    for param in _UNSUPPORTED_PARAMETERS:
+        val = getattr(req, param, None)
+        if val is None:
+            continue
+        if param == "n" and val == 1:
+            continue
+        raise UnsupportedParameterError(
+            f"Unsupported parameter: '{param}' is not supported by agy-bridge.",
+            hint="Remove unsupported sampling/tool parameters and retry.",
+        )
+
+
 def clean_model_name(model_name: str) -> str:
-    """Strip provider prefixes such as 'antigravity-bridge/', 'antigravity/', or 'ag/'."""
-    cleaned = model_name
-    if "/" in cleaned:
-        cleaned = cleaned.split("/")[-1]
-    if cleaned in ("auto", "default", "standard"):
-        return "gemini-4-hydrogen-high"
-    return cleaned
+    """Strip known bridge provider prefixes and resolve documented aliases."""
+    cleaned = model_name.strip()
+    for prefix in _KNOWN_MODEL_PREFIXES:
+        if cleaned.startswith(prefix):
+            cleaned = cleaned[len(prefix):]
+            break
+    return _MODEL_ALIASES.get(cleaned, cleaned)
 
 
 def extract_content_text(content: Any) -> str:
@@ -136,7 +172,7 @@ def _compute_system_hash(req: ChatCompletionRequest) -> str:
 
 
 def resolve_session_key(req: ChatCompletionRequest, headers: Dict[str, str]) -> str:
-    """Resolve the session affinity key without mutating session state or writing temp files."""
+    """Resolve explicit session affinity or generate an isolated per-request key."""
     if not req.messages:
         raise HTTPException(status_code=400, detail="Messages array cannot be empty")
 
@@ -151,22 +187,22 @@ def resolve_session_key(req: ChatCompletionRequest, headers: Dict[str, str]) -> 
     if explicit:
         return explicit
 
-    sys_hash = _compute_system_hash(req)
-    first_user_text = next(
-        (extract_content_text(m.content) for m in req.messages if m.role.lower() == "user"),
-        "",
-    )
-    first_user_hash = hashlib.sha256(first_user_text.encode("utf-8")).hexdigest() if first_user_text else ""
-    return f"auto_{hashlib.sha256(f'{sys_hash}:{first_user_hash}'.encode('utf-8')).hexdigest()[:16]}"
+    return f"auto_{uuid.uuid4().hex[:16]}"
 
 
 def extract_prompt_and_conversation(
     req: ChatCompletionRequest,
     headers: Dict[str, str],
     image_dir_holder: Optional[List[str]] = None,
+    session_key: Optional[str] = None,
 ) -> tuple[str, Optional[str], str, bool, str]:
-    """Determine the prompt string, target conversation ID, session key, ephemeral flag, and pending system hash."""
-    session_key = resolve_session_key(req, headers)
+    """Build the agy prompt and resolve/rotate session state.
+
+    Note: When resuming an existing agy conversation (`target_conv_id` is set),
+    only `req.messages[-1]` is forwarded; edits or truncations to earlier history
+    are not replayed unless the system prompt, model, or cwd changes.
+    """
+    resolved_key = session_key or resolve_session_key(req, headers)
     ephemeral = is_ephemeral_request(req)
     sys_hash = _compute_system_hash(req)
     context_hash = f"{sys_hash}|{clean_model_name(req.model)}|{req.cwd or ''}"
@@ -174,11 +210,11 @@ def extract_prompt_and_conversation(
     if ephemeral:
         target_conv_id = None
     else:
-        target_conv_id = _session_map.get(session_key)
-        prev_hash = _system_hashes.get(session_key)
+        target_conv_id = _session_map.get(resolved_key)
+        prev_hash = _system_hashes.get(resolved_key)
         if target_conv_id and prev_hash and prev_hash != context_hash:
-            _session_map.pop(session_key, None)
-            _system_hashes.pop(session_key, None)
+            _session_map.pop(resolved_key, None)
+            _system_hashes.pop(resolved_key, None)
             target_conv_id = None
 
     pending_sys_hash = ""
@@ -214,4 +250,4 @@ def extract_prompt_and_conversation(
         cleanup_image_dir(image_dir_holder)
         raise
 
-    return prompt, target_conv_id, session_key, ephemeral, pending_sys_hash
+    return prompt, target_conv_id, resolved_key, ephemeral, pending_sys_hash

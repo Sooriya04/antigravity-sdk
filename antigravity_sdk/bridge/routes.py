@@ -41,6 +41,7 @@ from .prompting import (
     extract_prompt_and_conversation,
     is_ephemeral_request,
     resolve_session_key,
+    validate_request_parameters,
 )
 from .sessions import (
     _get_session_lock,
@@ -122,35 +123,40 @@ async def _commit_session_turn(
     return True
 
 
-@router.get("/v1/models", response_model=ModelListResponse)
-async def list_models():
-    """List supported models for OpenAI compatibility."""
-    client = get_client()
+_DEFAULT_MODELS = [
+    "gemini-3.8-flash-high",
+    "gemini-3.8-flash-medium",
+    "gemini-3.8-flash-low",
+    "claude-sonnet-4-6",
+    "claude-opus-4-6-thinking",
+    "gpt-oss-120b-medium",
+]
+
+
+async def _fetch_available_models(client: AsyncAntigravity) -> List[str]:
     try:
         raw_models = await client.list_models()
     except Exception as exc:
         logger.warning("Failed to fetch models from agy, using defaults: %s", exc)
-        raw_models = [
-            "gemini-3.8-flash-high",
-            "gemini-3.8-flash-medium",
-            "gemini-3.8-flash-low",
-            "claude-sonnet-4-6",
-            "claude-opus-4-6-thinking",
-            "gpt-oss-120b-medium",
-        ]
+        raw_models = list(_DEFAULT_MODELS)
+    return list(dict.fromkeys(m for m in raw_models if m))
 
-    cards: List[ModelCard] = []
-    for m in raw_models:
-        cards.append(ModelCard(id=m))
-        cards.append(ModelCard(id=f"antigravity/{m}"))
-        cards.append(ModelCard(id=f"ag/{m}"))
-        cards.append(ModelCard(id=f"antigravity-bridge/{m}"))
 
-    cards.append(ModelCard(id="antigravity/auto"))
-    cards.append(ModelCard(id="ag/auto"))
-    cards.append(ModelCard(id="antigravity-bridge/auto"))
+@router.get("/v1/models", response_model=ModelListResponse)
+async def list_models():
+    """List supported models for OpenAI compatibility."""
+    models = await _fetch_available_models(get_client())
+    return ModelListResponse(data=[ModelCard(id=m) for m in models])
 
-    return ModelListResponse(data=cards)
+
+@router.get("/v1/models/{model_id:path}", response_model=ModelCard)
+async def get_model(model_id: str):
+    """Retrieve a single supported model card or return an OpenAI-compatible 404."""
+    models = await _fetch_available_models(get_client())
+    resolved = clean_model_name(model_id)
+    if resolved not in models:
+        raise HTTPException(status_code=404, detail=f"The model '{model_id}' does not exist")
+    return ModelCard(id=resolved)
 
 
 @router.post("/v1/chat/completions")
@@ -158,6 +164,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     """OpenAI-compatible chat completion endpoint supporting persistent session reuse and artifact pruning."""
     from fastapi.responses import StreamingResponse
 
+    validate_request_parameters(req)
     client = get_client()
     model = clean_model_name(req.model)
     headers = dict(request.headers)
@@ -171,7 +178,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     try:
         reset_epoch = get_reset_epoch()
         prompt_to_send, active_conv_id, _, ephemeral, commit_hash = extract_prompt_and_conversation(
-            req, headers, image_dir_holder=image_dir_holder
+            req, headers, image_dir_holder=image_dir_holder, session_key=session_key
         )
         cfg = _session_configs.get(session_key, {})
         effective_cwd = req.cwd if req.cwd is not None else cfg.get("cwd")

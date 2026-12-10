@@ -39,11 +39,23 @@ class ChatCompletionRequest(BaseModel):
     user: Optional[str] = None
     session_id: Optional[str] = None
     prompt_cache_key: Optional[str] = None
-    temperature: Optional[float] = None
-    max_tokens: Optional[int] = None
     effort: Optional[str] = None
     cwd: Optional[str] = None
     home: Optional[str] = None
+    # Unsupported OpenAI parameters accepted only to return explicit 400 errors
+    temperature: Optional[Any] = None
+    max_tokens: Optional[Any] = None
+    max_completion_tokens: Optional[Any] = None
+    top_p: Optional[Any] = None
+    stop: Optional[Any] = None
+    n: Optional[Any] = None
+    seed: Optional[Any] = None
+    presence_penalty: Optional[Any] = None
+    frequency_penalty: Optional[Any] = None
+    response_format: Optional[Any] = None
+    tools: Optional[Any] = None
+    tool_choice: Optional[Any] = None
+    parallel_tool_calls: Optional[Any] = None
 
 
 class ModelCard(BaseModel):
