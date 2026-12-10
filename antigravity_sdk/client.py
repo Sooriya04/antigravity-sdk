@@ -19,7 +19,12 @@ from .errors import (
     ProcessTimeoutError,
     classify_process_exit,
 )
-from .process import find_agy_binary, run_agy_stream
+from .process import (
+    find_agy_binary,
+    get_process_group_id,
+    run_agy_stream,
+    terminate_process_tree,
+)
 from .conversation import Conversation, AsyncConversation
 from .types import (
     ChatResponse,
@@ -170,27 +175,35 @@ class AsyncAntigravity:
     async def list_models(self) -> List[str]:
         """Fetch list of supported Antigravity models."""
         try:
+            spawn_kwargs: dict[str, object] = {
+                "stdout": asyncio.subprocess.PIPE,
+                "stderr": asyncio.subprocess.PIPE,
+            }
+            if os.name == "posix":
+                spawn_kwargs["start_new_session"] = True
             proc = await asyncio.create_subprocess_exec(
                 self.agy_path,
                 "models",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                **spawn_kwargs,
             )
         except FileNotFoundError as exc:
             raise BinaryNotFoundError(f"Could not execute agy binary at '{self.agy_path}'.") from exc
         except OSError as exc:
             raise ProcessStartError(f"Failed to start 'agy models': {exc}") from exc
 
+        pgid = get_process_group_id(proc)
         timeout = float(os.environ.get("AGY_TIMEOUT", "300"))
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except asyncio.TimeoutError as exc:
-            proc.kill()
-            await proc.wait()
+            await terminate_process_tree(proc, pgid)
             raise ProcessTimeoutError(
                 f"agy models timed out after {timeout:g}s",
                 timeout_seconds=timeout,
             ) from exc
+        except BaseException:
+            await terminate_process_tree(proc, pgid)
+            raise
 
         if proc.returncode != 0:
             err = stderr.decode("utf-8", errors="replace").strip()

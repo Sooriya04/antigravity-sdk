@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 from typing import AsyncGenerator, Dict, List, Optional
 
 from .errors import (
@@ -33,6 +34,114 @@ from .types import (
 )
 
 logger = logging.getLogger("antigravity.process")
+
+
+def get_process_group_id(proc: asyncio.subprocess.Process) -> Optional[int]:
+    """Return the POSIX process group ID for `proc` if available."""
+    if os.name != "posix":
+        return None
+    pid = getattr(proc, "pid", None)
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        return os.getpgid(pid)
+    except OSError:
+        return None
+
+
+def _signal_process_tree(
+    proc: asyncio.subprocess.Process,
+    pgid: Optional[int],
+    sig: int,
+) -> None:
+    """Send `sig` to the process group when isolated, falling back to `proc`."""
+    if pgid is not None and os.name == "posix":
+        try:
+            os.killpg(pgid, sig)
+            return
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+    try:
+        if sig == signal.SIGTERM:
+            proc.terminate()
+        else:
+            proc.kill()
+    except ProcessLookupError:
+        pass
+    except OSError:
+        pass
+
+
+async def _reap_process(
+    proc: asyncio.subprocess.Process,
+    timeout: float = 1.5,
+) -> None:
+    """Await `proc.wait()` with bounded shield against repeated cancellation."""
+    if proc.returncode is not None:
+        return
+    wait_task = asyncio.ensure_future(proc.wait())
+    pending_cancel: Optional[asyncio.CancelledError] = None
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    try:
+        while not wait_task.done():
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait_for(asyncio.shield(wait_task), timeout=remaining)
+            except asyncio.CancelledError as exc:
+                pending_cancel = exc
+            except asyncio.TimeoutError:
+                break
+    finally:
+        if not wait_task.done():
+            wait_task.cancel()
+    if pending_cancel is not None:
+        raise pending_cancel
+
+
+async def terminate_process_tree(
+    proc: asyncio.subprocess.Process,
+    pgid: Optional[int] = None,
+    grace_seconds: float = 1.5,
+) -> None:
+    """Terminate a subprocess (and its POSIX process group), escalating to SIGKILL and reaping."""
+    if proc.returncode is not None:
+        await _reap_process(proc, timeout=grace_seconds)
+        return
+
+    _signal_process_tree(proc, pgid, signal.SIGTERM)
+    wait_task = asyncio.ensure_future(proc.wait())
+    pending_cancel: Optional[asyncio.CancelledError] = None
+    try:
+        await asyncio.wait_for(asyncio.shield(wait_task), timeout=grace_seconds)
+    except asyncio.CancelledError as exc:
+        pending_cancel = exc
+        _signal_process_tree(proc, pgid, signal.SIGKILL)
+        if not wait_task.done():
+            try:
+                await _reap_process(proc, timeout=grace_seconds)
+            except asyncio.CancelledError as exc2:
+                pending_cancel = exc2
+    except asyncio.TimeoutError:
+        _signal_process_tree(proc, pgid, signal.SIGKILL)
+        if not wait_task.done():
+            wait_task.cancel()
+        await _reap_process(proc, timeout=grace_seconds)
+    except Exception:
+        _signal_process_tree(proc, pgid, signal.SIGKILL)
+        if not wait_task.done():
+            wait_task.cancel()
+        await _reap_process(proc, timeout=grace_seconds)
+    finally:
+        if not wait_task.done():
+            wait_task.cancel()
+
+    if pending_cancel is not None:
+        raise pending_cancel
 
 
 def find_agy_binary() -> str:
@@ -107,44 +216,45 @@ async def run_agy_stream(
     logger.debug("Spawning agy: %s (cwd=%s)", " ".join(cmd), work_dir)
 
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=work_dir,
-            limit=10 * 1024 * 1024,
-        )
+        spawn_kwargs: Dict[str, object] = {
+            "stdin": asyncio.subprocess.PIPE,
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.PIPE,
+            "cwd": work_dir,
+            "limit": 10 * 1024 * 1024,
+        }
+        if os.name == "posix":
+            spawn_kwargs["start_new_session"] = True
+        proc = await asyncio.create_subprocess_exec(*cmd, **spawn_kwargs)
     except FileNotFoundError as exc:
         raise BinaryNotFoundError(f"Could not execute agy binary at '{executable}'.") from exc
     except OSError as exc:
         raise ProcessStartError(f"Failed to start agy subprocess: {exc}") from exc
 
-    if proc.stdin is not None:
-        payload = json.dumps({"event": "user", "message": {"role": "user", "content": prompt}}) + "\n"
-        proc.stdin.write(payload.encode("utf-8"))
-        await proc.stdin.drain()
-        proc.stdin.close()
-
-    stderr_task = asyncio.create_task(proc.stderr.read()) if proc.stderr is not None else None
+    pgid = get_process_group_id(proc)
+    stderr_task: Optional[asyncio.Task[bytes]] = None
     current_conv_id: Optional[str] = conversation_id
-    timed_out = False
-    stream_failed = False
+    body_exc: Optional[BaseException] = None
 
     try:
+        if proc.stdin is not None:
+            payload = json.dumps({"event": "user", "message": {"role": "user", "content": prompt}}) + "\n"
+            proc.stdin.write(payload.encode("utf-8"))
+            await proc.stdin.drain()
+            proc.stdin.close()
+
+        stderr_task = asyncio.create_task(proc.stderr.read()) if proc.stderr is not None else None
         assert proc.stdout is not None
         while True:
             try:
                 line_bytes = await asyncio.wait_for(proc.stdout.readline(), timeout=line_timeout)
             except asyncio.TimeoutError as exc:
-                timed_out = True
                 raise ProcessTimeoutError(
                     f"agy timed out after {line_timeout:g}s waiting for output",
                     timeout_seconds=line_timeout,
                     conversation_id=current_conv_id,
                 ) from exc
             except (asyncio.LimitOverrunError, ValueError) as exc:
-                stream_failed = True
                 raise StreamProtocolError(
                     f"agy stream output exceeded buffer limit or failed to read: {exc}",
                     conversation_id=current_conv_id,
@@ -237,27 +347,29 @@ async def run_agy_stream(
                 )
                 break
 
+    except BaseException as exc:
+        body_exc = exc
+        raise
     finally:
-        if proc.returncode is None:
-            try:
-                proc.terminate()
-                await asyncio.wait_for(proc.wait(), timeout=1.5)
-            except Exception:
-                try:
-                    proc.kill()
-                    await proc.wait()
-                except Exception:
-                    pass
-        else:
-            await proc.wait()
+        cleanup_cancel: Optional[asyncio.CancelledError] = None
+        try:
+            await terminate_process_tree(proc, pgid)
+        except asyncio.CancelledError as exc:
+            cleanup_cancel = exc
+        except Exception as exc:
+            logger.debug("Ignoring cleanup error for agy process: %s", exc)
 
         stderr_bytes = b""
         if stderr_task is not None:
             try:
                 stderr_bytes = await asyncio.wait_for(stderr_task, timeout=2.0)
-            except Exception:
+            except BaseException:
                 stderr_task.cancel()
-        if not timed_out and not stream_failed and proc.returncode and proc.returncode not in (0, -15, -9):
+
+        if cleanup_cancel is not None and body_exc is None:
+            raise cleanup_cancel
+
+        if body_exc is None and proc.returncode and proc.returncode not in (0, -15, -9):
             stderr_msg = stderr_bytes.decode("utf-8", errors="replace").strip()
             logger.error("agy exited with %d: %s", proc.returncode, stderr_msg)
             raise classify_process_exit(
