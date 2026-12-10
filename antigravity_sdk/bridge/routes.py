@@ -49,6 +49,7 @@ from .sessions import (
     _session_map,
     _system_hashes,
     bump_reset_epoch,
+    cleanup_session_lock,
     get_reset_epoch,
     purge_conversation_artifacts,
     save_session_map,
@@ -413,6 +414,7 @@ async def delete_conversation(session_key: str):
             if cid is None:
                 raise HTTPException(status_code=404, detail=f"Session '{session_key}' not found")
             await asyncio.to_thread(save_session_map, dict(_session_map))
+    cleanup_session_lock(session_key)
     await asyncio.to_thread(purge_conversation_artifacts, cid)
     return {"status": "deleted", "session_key": session_key, "conversation_id": cid}
 

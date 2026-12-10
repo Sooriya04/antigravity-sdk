@@ -130,9 +130,7 @@ def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
             _system_hashes.pop(k, None)
             _session_last_used.pop(k, None)
             _session_configs.pop(k, None)
-            lock = _session_locks.get(k)
-            if lock is not None and not lock.locked():
-                _session_locks.pop(k, None)
+            cleanup_session_lock(k)
             if cid:
                 evicted_cids.append(cid)
 
@@ -144,13 +142,20 @@ def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
             _system_hashes.pop(k, None)
             _session_last_used.pop(k, None)
             _session_configs.pop(k, None)
-            lock = _session_locks.get(k)
-            if lock is not None and not lock.locked():
-                _session_locks.pop(k, None)
+            cleanup_session_lock(k)
             if cid:
                 evicted_cids.append(cid)
 
     return evicted_cids
+
+
+def cleanup_session_lock(session_key: str) -> bool:
+    """Remove an idle, unawaited session lock; return True if removed."""
+    lock = _session_locks.get(session_key)
+    if lock is not None and not lock.locked() and not getattr(lock, "_waiters", None):
+        _session_locks.pop(session_key, None)
+        return True
+    return False
 
 
 def _get_session_lock(session_key: str) -> asyncio.Lock:
@@ -199,8 +204,17 @@ def purge_conversation_artifacts(cid: str):
                 convs = d.get("conversations", {})
                 if cid in convs:
                     del convs[cid]
-                    with open(meta_path, "w") as f:
-                        json.dump(d, f, indent=2)
+                    meta_dir = os.path.dirname(meta_path)
+                    tmp_name: Optional[str] = None
+                    try:
+                        with tempfile.NamedTemporaryFile("w", dir=meta_dir, delete=False) as tf:
+                            tmp_name = tf.name
+                            json.dump(d, tf, indent=2)
+                        os.replace(tmp_name, meta_path)
+                    except Exception:
+                        if tmp_name and os.path.exists(tmp_name):
+                            os.remove(tmp_name)
+                        raise
     except Exception:
         pass
     try:
