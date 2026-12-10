@@ -319,3 +319,27 @@ def test_session_lifecycle_create_restore_expire_and_delete(tmp_path, monkeypatc
 
     asyncio.run(_run_delete())
     assert "s2" not in sessions._session_map
+
+
+def test_concurrent_purge_metadata_is_thread_safe(tmp_path, monkeypatch):
+    import json
+
+    cache_dir = tmp_path / ".gemini" / "antigravity-cli" / "cache"
+    cache_dir.mkdir(parents=True)
+    meta_file = cache_dir / "conversation_metadata.json"
+    cids = [f"cid-{i}" for i in range(20)]
+    meta_file.write_text(json.dumps({"conversations": {c: {"title": c} for c in cids}}), encoding="utf-8")
+
+    orig_expanduser = os.path.expanduser
+    monkeypatch.setattr(
+        os.path,
+        "expanduser",
+        lambda p: str(tmp_path / p[2:]) if p.startswith("~/") else orig_expanduser(p),
+    )
+
+    async def _run():
+        await asyncio.gather(*(asyncio.to_thread(sessions.purge_conversation_artifacts, c) for c in cids))
+
+    asyncio.run(_run())
+    remaining = json.loads(meta_file.read_text(encoding="utf-8"))["conversations"]
+    assert remaining == {}

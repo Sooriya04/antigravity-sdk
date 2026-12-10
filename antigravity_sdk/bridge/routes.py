@@ -64,8 +64,16 @@ DISCONNECT_POLL_INTERVAL = float(os.environ.get("AGY_BRIDGE_DISCONNECT_POLL", "0
 _client: Optional[AsyncAntigravity] = None
 
 
+_BASE_IS_DISCONNECTED = Request.is_disconnected
+
+
 async def _wait_for_disconnect(request: Request) -> None:
-    """Wait without busy-spinning until the client disconnects."""
+    """Wait via ASGI receive() when available, falling back to polling if is_disconnected is mocked."""
+    if type(request).is_disconnected is _BASE_IS_DISCONNECTED:
+        while True:
+            msg = await request.receive()
+            if msg.get("type") == "http.disconnect":
+                return
     while True:
         await asyncio.sleep(DISCONNECT_POLL_INTERVAL)
         if await request.is_disconnected():

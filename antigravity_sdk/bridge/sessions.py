@@ -19,6 +19,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -75,6 +76,7 @@ _session_locks: Dict[str, asyncio.Lock] = {}
 _session_last_used: Dict[str, float] = {k: time.time() for k in _session_map}
 _session_configs: Dict[str, Dict[str, Optional[str]]] = {}
 _reset_epoch: int = 0
+_metadata_lock = threading.Lock()
 
 
 def get_reset_epoch() -> int:
@@ -190,14 +192,15 @@ def purge_conversation_artifacts(cid: str):
 
     try:
         meta_path = os.path.expanduser("~/.gemini/antigravity-cli/cache/conversation_metadata.json")
-        if os.path.exists(meta_path):
-            with open(meta_path, "r") as f:
-                d = json.load(f)
-            convs = d.get("conversations", {})
-            if cid in convs:
-                del convs[cid]
-                with open(meta_path, "w") as f:
-                    json.dump(d, f, indent=2)
+        with _metadata_lock:
+            if os.path.exists(meta_path):
+                with open(meta_path, "r") as f:
+                    d = json.load(f)
+                convs = d.get("conversations", {})
+                if cid in convs:
+                    del convs[cid]
+                    with open(meta_path, "w") as f:
+                        json.dump(d, f, indent=2)
     except Exception:
         pass
     try:
