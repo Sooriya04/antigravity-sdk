@@ -177,12 +177,13 @@ antigravity-sdk/
 │   ├── cli.py               # agy-sdk CLI entrypoint
 │   └── bridge/              # OpenAI Bridge server
 │       ├── app.py           # FastAPI application
+│       ├── jobs.py          # Background job runner & pruning
 │       ├── models.py        # Pydantic OpenAI schemas
+│       ├── prompting.py     # Prompt & image extraction
 │       ├── routes.py        # /v1 API routes
 │       ├── server.py        # Uvicorn launcher
 │       ├── sessions.py      # Session persistence, locks, TTL/LRU pruning
-│       ├── sse.py           # SSE formatter
-│       └── web.py           # Headless chat web UI
+│       └── sse.py           # SSE formatter
 ├── examples/
 │   ├── 01_simple_chat.py
 │   ├── 02_streaming.py

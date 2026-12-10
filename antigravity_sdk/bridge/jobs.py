@@ -16,7 +16,6 @@ import ipaddress
 import json
 import logging
 import os
-import shutil
 import socket
 import time
 import uuid
@@ -124,13 +123,11 @@ def create_job(
     cwd = body.get("cwd")
     effort = body.get("effort")
     conversation_id = body.get("conversation_id")
-    notify_discord = body.get("notify_discord", True)
 
     _jobs[job_id] = {"job_id": job_id, "status": "running", "model": model, "cwd": cwd}
 
     async def _run_job() -> None:
         client = client_factory()
-        summary = ""
         try:
             resp = await client.chat(
                 prompt=prompt,
@@ -149,14 +146,12 @@ def create_job(
                     "total_tokens": resp.usage.total_tokens,
                 },
             })
-            summary = f"agy job {job_id} completed ({cwd or 'default cwd'}):\n{(resp.text or '')[:1500]}"
         except asyncio.CancelledError:
             _jobs[job_id].update({"status": "cancelled", "error": "Job cancelled"})
             raise
         except Exception as exc:
             logger.error("Async job %s failed: %s", job_id, exc, exc_info=True)
             _jobs[job_id].update({"status": "failed", "error": str(exc)})
-            summary = f"agy job {job_id} failed: {exc}"
         finally:
             _job_finished_at[job_id] = time.time()
             prune_completed_jobs()
@@ -173,13 +168,6 @@ def create_job(
                 await asyncio.to_thread(urllib.request.urlopen, req, timeout=10)
             except Exception as cb_exc:
                 logger.warning("Job %s callback failed: %s", job_id, cb_exc)
-
-        if notify_discord and summary and shutil.which("lois-notify"):
-            try:
-                proc = await asyncio.create_subprocess_exec("lois-notify", summary)
-                await proc.wait()
-            except Exception as n_exc:
-                logger.warning("Job %s discord notify failed: %s", job_id, n_exc)
 
     task = asyncio.create_task(_run_job())
     _active_job_tasks.add(task)

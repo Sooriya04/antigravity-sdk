@@ -218,8 +218,10 @@ def test_bridge_returns_openai_formatted_errors():
 
 
 def test_bridge_empty_response_returns_502_openai_error():
+    from antigravity_sdk.bridge import sessions
     from antigravity_sdk.types import ChatResponse
 
+    sessions._session_map.pop("empty-sess", None)
     mock_client = MagicMock()
     mock_client.chat = AsyncMock(return_value=ChatResponse(text="", conversation_id="c1"))
 
@@ -227,10 +229,12 @@ def test_bridge_empty_response_returns_502_openai_error():
         tc = TestClient(app)
         res = tc.post(
             "/v1/chat/completions",
+            headers={"x-session-id": "empty-sess"},
             json={"model": "gemini-3.8-flash-high", "messages": [{"role": "user", "content": "hi"}]},
         )
     assert res.status_code == 502
     assert res.json()["error"]["code"] == EmptyResponseError.error_code
+    assert "empty-sess" not in sessions._session_map
 
 
 def test_bounded_stderr_reader_caps_memory():

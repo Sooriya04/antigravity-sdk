@@ -330,6 +330,12 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
             with suppress(asyncio.CancelledError):
                 await disconnect_task
 
+        if not resp.text:
+            if resp.conversation_id and ephemeral:
+                await asyncio.to_thread(purge_conversation_artifacts, resp.conversation_id)
+            logger.warning("Empty non-streaming response from agy for session %s (model=%s)", session_key, model)
+            raise EmptyResponseError("Empty response from agy", conversation_id=resp.conversation_id or None)
+
         if resp.conversation_id and not ephemeral:
             await _commit_session_turn(
                 session_key,
@@ -346,10 +352,6 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
 
     if resp.conversation_id and ephemeral:
         await asyncio.to_thread(purge_conversation_artifacts, resp.conversation_id)
-
-    if not resp.text:
-        logger.warning("Empty non-streaming response from agy for session %s (model=%s)", session_key, model)
-        raise EmptyResponseError("Empty response from agy", conversation_id=resp.conversation_id or None)
 
     return ChatCompletionResponse(
         id=chat_id,
