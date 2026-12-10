@@ -223,6 +223,20 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                             elif isinstance(event, ToolResultEvent):
                                 yield f": agy finished tool {event.tool_name}\n\n"
                             elif isinstance(event, ResultEvent):
+                                if event.status and event.status.upper() != "SUCCESS":
+                                    logger.warning(
+                                        "Streaming agy turn failed with status %s for session %s",
+                                        event.status,
+                                        session_key,
+                                    )
+                                    yield format_sse_chunk(
+                                        chunk_id=chat_id,
+                                        model=req.model,
+                                        content=f"\n[Error (agent_execution_error): agy turn failed with status '{event.status}']",
+                                        finish_reason="error",
+                                    )
+                                    yield format_sse_done()
+                                    break
                                 await _commit_session_turn(
                                     session_key,
                                     None,

@@ -70,6 +70,29 @@ async def terminate_all_active_processes(grace_seconds: float = 1.5) -> int:
     return len(snapshot)
 
 
+_STDERR_MAX_BYTES = 64 * 1024
+
+
+async def _read_stderr_bounded(
+    stream: asyncio.StreamReader,
+    max_bytes: int = _STDERR_MAX_BYTES,
+) -> bytes:
+    """Drain stderr while keeping only the last `max_bytes` in memory."""
+    if not isinstance(stream, asyncio.StreamReader):
+        data = await stream.read()
+        return data[-max_bytes:] if len(data) > max_bytes else data
+
+    buf = bytearray()
+    while True:
+        chunk = await stream.read(8192)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            del buf[:-max_bytes]
+    return bytes(buf)
+
+
 def get_process_group_id(proc: asyncio.subprocess.Process) -> Optional[int]:
     """Return the POSIX process group ID for `proc` if available."""
     if os.name != "posix":
@@ -278,7 +301,7 @@ async def run_agy_stream(
             await proc.stdin.drain()
             proc.stdin.close()
 
-        stderr_task = asyncio.create_task(proc.stderr.read()) if proc.stderr is not None else None
+        stderr_task = asyncio.create_task(_read_stderr_bounded(proc.stderr)) if proc.stderr is not None else None
         assert proc.stdout is not None
         while True:
             try:

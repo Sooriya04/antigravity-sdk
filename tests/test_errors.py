@@ -231,3 +231,41 @@ def test_bridge_empty_response_returns_502_openai_error():
         )
     assert res.status_code == 502
     assert res.json()["error"]["code"] == EmptyResponseError.error_code
+
+
+def test_bounded_stderr_reader_caps_memory():
+    from antigravity_sdk.process import _read_stderr_bounded
+
+    async def _run():
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"A" * 50000 + b"B" * 30000)
+        reader.feed_eof()
+        return await _read_stderr_bounded(reader, max_bytes=1024)
+
+    out = asyncio.run(_run())
+    assert len(out) == 1024
+    assert out == b"B" * 1024
+
+
+def test_bridge_sse_surfaces_failed_result_status():
+    async def fake_stream_events(**kwargs):
+        yield TextDeltaEvent(event_type="text_delta", conversation_id="c-fail", text="partial ")
+        yield ResultEvent(event_type="result", conversation_id="c-fail", status="FAILED")
+
+    mock_client = MagicMock()
+    mock_client.stream_events = fake_stream_events
+
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
+        tc = TestClient(app)
+        res = tc.post(
+            "/v1/chat/completions",
+            json={
+                "model": "gemini-3.8-flash-high",
+                "stream": True,
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+    assert res.status_code == 200
+    assert '"finish_reason": "error"' in res.text
+    assert "agent_execution_error" in res.text
+    assert '"finish_reason": "stop"' not in res.text
