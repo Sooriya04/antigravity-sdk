@@ -269,3 +269,27 @@ def test_bridge_sse_surfaces_failed_result_status():
     assert '"finish_reason": "error"' in res.text
     assert "agent_execution_error" in res.text
     assert '"finish_reason": "stop"' not in res.text
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "file:///etc/passwd",
+        "http://127.0.0.1:8080/hook",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://localhost:9000/cb",
+    ],
+)
+def test_jobs_rejects_ssrf_callback_url(bad_url):
+    tc = TestClient(app)
+    res = tc.post("/v1/jobs", json={"prompt": "hi", "callback_url": bad_url})
+    assert res.status_code == 400
+
+
+def test_bearer_auth_returns_openai_401(monkeypatch):
+    monkeypatch.setenv("AGY_BRIDGE_API_KEY", "secret-token")
+    tc = TestClient(app)
+    res = tc.get("/v1/conversations", headers={"Authorization": "Bearer wrong"})
+    assert res.status_code == 401
+    assert res.json()["error"]["type"] == "authentication_error"
+    assert res.json()["error"]["code"] == "invalid_api_key"

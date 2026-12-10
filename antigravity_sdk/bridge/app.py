@@ -11,6 +11,7 @@ Functions:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -71,8 +72,18 @@ async def optional_bearer_auth(request: Request, call_next):
     api_key = os.environ.get("AGY_BRIDGE_API_KEY")
     if api_key and request.url.path not in ("/health", "/"):
         auth = request.headers.get("Authorization", "")
-        if auth != f"Bearer {api_key}":
-            return JSONResponse(status_code=401, content={"error": "Unauthorized"})
+        expected = f"Bearer {api_key}"
+        if not hmac.compare_digest(auth.encode("utf-8"), expected.encode("utf-8")):
+            return JSONResponse(
+                status_code=401,
+                content={
+                    "error": {
+                        "message": "Invalid API key provided.",
+                        "type": "authentication_error",
+                        "code": "invalid_api_key",
+                    }
+                },
+            )
     return await call_next(request)
 
 

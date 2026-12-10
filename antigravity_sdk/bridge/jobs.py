@@ -12,13 +12,16 @@ Functions:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
 import shutil
+import socket
 import time
 import uuid
 from typing import Any, Callable, Dict, Optional, Set
+from urllib.parse import urlparse
 
 from fastapi import HTTPException
 
@@ -74,6 +77,32 @@ def prune_completed_jobs(now: Optional[float] = None) -> int:
     return removed
 
 
+def _validate_callback_url(url: str) -> str:
+    """Reject non-HTTP(S) schemes and loopback/private/link-local targets (SSRF guard)."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="callback_url must be a valid http(s) URL")
+    host = parsed.hostname
+    if host.lower() in ("localhost", "localhost.localdomain"):
+        raise HTTPException(status_code=400, detail="callback_url target is not allowed")
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"callback_url host resolution failed: {exc}") from exc
+    for _, _, _, _, sockaddr in infos:
+        ip = ipaddress.ip_address(sockaddr[0])
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            raise HTTPException(status_code=400, detail="callback_url target IP is not allowed")
+    return url
+
+
 def create_job(
     body: Dict[str, Any],
     client_factory: Callable[[], AsyncAntigravity],
@@ -86,12 +115,15 @@ def create_job(
     if not prompt:
         raise HTTPException(status_code=400, detail="prompt is required")
 
+    callback_url = body.get("callback_url")
+    if callback_url is not None:
+        callback_url = _validate_callback_url(str(callback_url))
+
     job_id = f"job-{uuid.uuid4().hex[:10]}"
     model = clean_model_name(body.get("model") or "gemini-3.8-flash-low")
     cwd = body.get("cwd")
     effort = body.get("effort")
     conversation_id = body.get("conversation_id")
-    callback_url = body.get("callback_url")
     notify_discord = body.get("notify_discord", True)
 
     _jobs[job_id] = {"job_id": job_id, "status": "running", "model": model, "cwd": cwd}
