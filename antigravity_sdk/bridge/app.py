@@ -17,8 +17,10 @@ import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..errors import AntigravityError
 from ..process import terminate_all_active_processes
@@ -90,9 +92,56 @@ async def optional_bearer_auth(request: Request, call_next):
 app.include_router(router)
 
 
+_HTTP_ERROR_MAP = {
+    400: ("invalid_request_error", "invalid_request"),
+    401: ("authentication_error", "authentication_failed"),
+    403: ("permission_error", "permission_denied"),
+    404: ("not_found_error", "not_found"),
+    413: ("invalid_request_error", "payload_too_large"),
+    429: ("rate_limit_error", "rate_limit_exceeded"),
+    502: ("server_error", "bad_gateway"),
+    503: ("service_unavailable", "service_unavailable"),
+    504: ("timeout_error", "gateway_timeout"),
+}
+
+
 @app.exception_handler(AntigravityError)
 async def antigravity_error_handler(_request: Request, exc: AntigravityError) -> JSONResponse:
     return JSONResponse(status_code=exc.http_status, content=exc.to_openai_error())
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    err_type, err_code = _HTTP_ERROR_MAP.get(exc.status_code, ("api_error", "http_error"))
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "error": {
+                "message": str(exc.detail),
+                "type": err_type,
+                "code": err_code,
+            }
+        },
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    parts = [
+        f"{'.'.join(str(p) for p in err.get('loc', ()))}: {err.get('msg', 'invalid')}"
+        for err in exc.errors()
+    ]
+    message = "; ".join(parts) if parts else "Invalid request body"
+    return JSONResponse(
+        status_code=400,
+        content={
+            "error": {
+                "message": message,
+                "type": "invalid_request_error",
+                "code": "invalid_request",
+            }
+        },
+    )
 
 
 @app.get("/health")

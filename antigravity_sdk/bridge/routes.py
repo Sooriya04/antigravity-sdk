@@ -20,7 +20,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from ..client import AsyncAntigravity
-from ..errors import AntigravityError, EmptyResponseError
+from ..errors import AgentExecutionError, AntigravityError, EmptyResponseError
 from ..types import ResultEvent, TextDeltaEvent, ToolCallEvent, ToolResultEvent
 from .jobs import create_job, get_job
 from .models import (
@@ -56,7 +56,7 @@ from .sessions import (
     save_session_map_async,
     touch_session,
 )
-from .sse import format_sse_chunk, format_sse_done
+from .sse import format_sse_chunk, format_sse_done, format_sse_error
 
 logger = logging.getLogger("antigravity.bridge.routes")
 router = APIRouter()
@@ -180,7 +180,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
             async def event_generator() -> AsyncGenerator[str, None]:
                 created_conv_id: Optional[str] = None
                 text_emitted = False
-                committed_initial_cid = False
+                terminal_sent = False
                 yield format_sse_chunk(chunk_id=chat_id, model=req.model, role="assistant")
                 try:
                     stream_gen = client.stream_events(
@@ -212,16 +212,6 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
 
                             if event.conversation_id:
                                 created_conv_id = event.conversation_id
-                                if not active_conv_id and not committed_initial_cid:
-                                    committed_initial_cid = True
-                                    await _commit_session_turn(
-                                        session_key,
-                                        created_conv_id,
-                                        req=req,
-                                        commit_hash="",
-                                        reset_epoch=reset_epoch,
-                                        ephemeral=ephemeral,
-                                    )
 
                             if isinstance(event, TextDeltaEvent):
                                 if event.text:
@@ -233,42 +223,31 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                 yield f": agy finished tool {event.tool_name}\n\n"
                             elif isinstance(event, ResultEvent):
                                 if event.status and event.status.upper() != "SUCCESS":
-                                    logger.warning(
-                                        "Streaming agy turn failed with status %s for session %s",
-                                        event.status,
-                                        session_key,
+                                    raise AgentExecutionError(
+                                        f"agy turn failed with status '{event.status}'",
+                                        status=event.status,
+                                        conversation_id=created_conv_id,
                                     )
-                                    yield format_sse_chunk(
-                                        chunk_id=chat_id,
-                                        model=req.model,
-                                        content=f"\n[Error (agent_execution_error): agy turn failed with status '{event.status}']",
-                                        finish_reason="error",
+                                if not text_emitted and event.response:
+                                    text_emitted = True
+                                    yield format_sse_chunk(chunk_id=chat_id, model=req.model, content=event.response)
+                                if not text_emitted:
+                                    raise EmptyResponseError(
+                                        "Empty response from agy",
+                                        conversation_id=created_conv_id,
                                     )
-                                    yield format_sse_done()
-                                    break
+                                commit_cid = created_conv_id if not active_conv_id else None
                                 await _commit_session_turn(
                                     session_key,
-                                    None,
+                                    commit_cid,
                                     req=req,
                                     commit_hash=commit_hash,
                                     reset_epoch=reset_epoch,
                                     ephemeral=ephemeral,
                                 )
-                                if not text_emitted and event.response:
-                                    text_emitted = True
-                                    yield format_sse_chunk(chunk_id=chat_id, model=req.model, content=event.response)
-                                if not text_emitted:
-                                    logger.warning("Empty response from agy for session %s (model=%s)", session_key, model)
-                                    yield format_sse_chunk(
-                                        chunk_id=chat_id,
-                                        model=req.model,
-                                        content="\n[Error: Empty response from agy]",
-                                        finish_reason="error",
-                                    )
-                                    yield format_sse_done()
-                                    break
                                 yield format_sse_chunk(chunk_id=chat_id, model=req.model, finish_reason="stop")
                                 yield format_sse_done()
+                                terminal_sent = True
                                 break
                     finally:
                         disconnect_task.cancel()
@@ -280,22 +259,24 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                         await asyncio.to_thread(purge_conversation_artifacts, created_conv_id)
                 except AntigravityError as e:
                     logger.error("Antigravity error during streaming (%s): %s", e.error_code, e)
-                    yield format_sse_chunk(
-                        chunk_id=chat_id,
-                        model=req.model,
-                        content=f"\n[Error ({e.error_code}): {e.message}]",
-                        finish_reason="error",
-                    )
-                    yield format_sse_done()
+                    if not terminal_sent:
+                        terminal_sent = True
+                        yield format_sse_error(
+                            e.message,
+                            error_type=e.error_type,
+                            code=e.error_code,
+                        )
+                        yield format_sse_done()
                 except Exception as e:
                     logger.error("Unexpected error during streaming: %s", e, exc_info=True)
-                    yield format_sse_chunk(
-                        chunk_id=chat_id,
-                        model=req.model,
-                        content=f"\n[Error: {str(e)}]",
-                        finish_reason="error",
-                    )
-                    yield format_sse_done()
+                    if not terminal_sent:
+                        terminal_sent = True
+                        yield format_sse_error(
+                            str(e),
+                            error_type="server_error",
+                            code="internal_error",
+                        )
+                        yield format_sse_done()
                 finally:
                     cleanup_image_dir(image_dir_holder)
                     session_lock.release()

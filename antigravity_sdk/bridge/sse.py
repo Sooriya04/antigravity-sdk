@@ -1,8 +1,19 @@
+"""OpenAI-compatible Server-Sent Events (SSE) formatters.
+
+Use case:
+Serializes chat completion delta chunks, mid-stream errors, and terminal `[DONE]` frames.
+
+Functions:
+- format_sse_chunk(): Formats a single `chat.completion.chunk` SSE frame.
+- format_sse_error(): Formats an OpenAI-compatible SSE error frame.
+- format_sse_done(): Emits the terminal `data: [DONE]` frame.
+"""
+
 from __future__ import annotations
 
 import json
 import time
-from typing import Optional, Any
+from typing import Any, Optional
 
 
 def format_sse_chunk(
@@ -31,6 +42,22 @@ def format_sse_chunk(
                 "finish_reason": finish_reason,
             }
         ],
+    }
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def format_sse_error(
+    message: str,
+    error_type: str = "server_error",
+    code: str = "stream_error",
+) -> str:
+    """Format an OpenAI-compatible SSE error payload."""
+    payload = {
+        "error": {
+            "message": message,
+            "type": error_type,
+            "code": code,
+        }
     }
     return f"data: {json.dumps(payload)}\n\n"
 

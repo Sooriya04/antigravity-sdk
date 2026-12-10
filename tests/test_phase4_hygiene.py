@@ -88,7 +88,9 @@ def test_sse_failed_error_cancelled_result_does_not_commit_hash(bad_status):
             },
         )
     assert res.status_code == 200
-    assert '"finish_reason": "error"' in res.text
+    assert '"finish_reason": "error"' not in res.text
+    assert '"error":' in res.text
+    assert "agent_execution_error" in res.text
     assert '"finish_reason": "stop"' not in res.text
     assert f"sse-{bad_status}" not in sessions._system_hashes
 

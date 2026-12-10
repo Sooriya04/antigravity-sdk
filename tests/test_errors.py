@@ -270,7 +270,8 @@ def test_bridge_sse_surfaces_failed_result_status():
             },
         )
     assert res.status_code == 200
-    assert '"finish_reason": "error"' in res.text
+    assert '"finish_reason": "error"' not in res.text
+    assert '"error":' in res.text
     assert "agent_execution_error" in res.text
     assert '"finish_reason": "stop"' not in res.text
 
