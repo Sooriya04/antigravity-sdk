@@ -48,12 +48,14 @@ _client: Optional[AsyncAntigravity] = None
 
 from .sessions import (
     _get_session_lock,
+    _session_configs,
     _session_lock,
     _session_map,
     _system_hashes,
     purge_conversation_artifacts,
     save_session_map,
     save_session_map_async,
+    touch_session,
 )
 
 
@@ -165,20 +167,6 @@ def extract_prompt_and_conversation(
 
     ephemeral = is_ephemeral_request(req)
 
-    # Check for session affinity header or user
-    session_key = (
-        headers.get("x-conversation-id")
-        or headers.get("x-session-id")
-        or headers.get("session-id")
-        or req.user
-        or "default_bridge_session"
-    )
-
-    if ephemeral:
-        target_conv_id = None
-    else:
-        target_conv_id = _session_map.get(session_key)
-
     system_prompts = [
         extract_content_text(m.content)
         for m in req.messages
@@ -186,6 +174,36 @@ def extract_prompt_and_conversation(
     ]
     sys_text = "\n\n".join(system_prompts) if system_prompts else ""
     sys_hash = hashlib.sha256(sys_text.encode("utf-8")).hexdigest() if sys_text else ""
+
+    first_user_text = next(
+        (extract_content_text(m.content) for m in req.messages if m.role.lower() == "user"),
+        "",
+    )
+    first_user_hash = hashlib.sha256(first_user_text.encode("utf-8")).hexdigest() if first_user_text else ""
+
+    # Check for session affinity header, request fields, or deterministic fallback
+    session_key = (
+        headers.get("x-conversation-id")
+        or headers.get("x-session-id")
+        or headers.get("session-id")
+        or req.session_id
+        or req.prompt_cache_key
+        or req.user
+        or f"auto_{hashlib.sha256(f'{sys_hash}:{first_user_hash}'.encode('utf-8')).hexdigest()[:16]}"
+    )
+
+    context_hash = f"{sys_hash}|{clean_model_name(req.model)}|{req.cwd or ''}"
+
+    if ephemeral:
+        target_conv_id = None
+    else:
+        target_conv_id = _session_map.get(session_key)
+        prev_hash = _system_hashes.get(session_key)
+        if target_conv_id and prev_hash and prev_hash != context_hash:
+            # Context (system prompt, model, or cwd) changed: rotate to a fresh agy conversation
+            _session_map.pop(session_key, None)
+            _system_hashes.pop(session_key, None)
+            target_conv_id = None
 
     pending_sys_hash = ""
     if target_conv_id:
@@ -197,15 +215,12 @@ def extract_prompt_and_conversation(
             else extract_content_text(last_msg.content)
         )
 
-        # Only resend system context when new or changed; committed after turn succeeds
-        if len(req.messages) > 1 and sys_text and _system_hashes.get(session_key) != sys_hash:
-            pending_sys_hash = sys_hash
-            prompt = f"System Context & Instructions:\n{sys_text}\n\nUser: {last_text}"
-        else:
-            prompt = last_text
+        # Never re-send system context on an existing agy conversation;
+        # agy already holds the full session context.
+        prompt = last_text
     else:
-        if not ephemeral and sys_hash:
-            pending_sys_hash = sys_hash
+        if not ephemeral and (sys_hash or context_hash):
+            pending_sys_hash = context_hash if sys_hash else ""
         # Initial turn or ephemeral: build the context cleanly
         if len(req.messages) == 1:
             prompt = (
@@ -290,57 +305,92 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     else:
                         prompt_to_send, commit_hash = prompt, pending_sys_hash
 
-                    async for event in client.stream_events(
+                    cfg = _session_configs.get(session_key, {})
+                    effective_cwd = req.cwd if req.cwd is not None else cfg.get("cwd")
+                    effective_effort = req.effort if req.effort is not None else cfg.get("effort")
+
+                    stream_gen = client.stream_events(
                         prompt=prompt_to_send,
                         conversation_id=active_conv_id,
                         model=model,
-                        cwd=req.cwd,
-                        effort=req.effort,
+                        cwd=effective_cwd,
+                        effort=effective_effort,
                         add_dirs=image_dir_holder or None,
-                    ):
-                        if await request.is_disconnected():
-                            logger.info("Client disconnected from stream for session %s, aborting", session_key)
-                            break
+                    )
+                    try:
+                        async for event in stream_gen:
+                            if await request.is_disconnected():
+                                logger.info("Client disconnected from stream for session %s, aborting", session_key)
+                                break
 
-                        if event.conversation_id:
-                            created_conv_id = event.conversation_id
-                            if not active_conv_id:
-                                active_conv_id = event.conversation_id
+                            if event.conversation_id:
+                                created_conv_id = event.conversation_id
+                                if not active_conv_id:
+                                    active_conv_id = event.conversation_id
+                                    if not ephemeral:
+                                        evicted = touch_session(
+                                            session_key,
+                                            active_conv_id,
+                                            cwd=req.cwd,
+                                            effort=req.effort,
+                                            home=req.home,
+                                        )
+                                        await save_session_map_async(_session_map)
+                                        for old_cid in evicted:
+                                            await asyncio.to_thread(purge_conversation_artifacts, old_cid)
+
+                            if isinstance(event, TextDeltaEvent):
+                                if event.text:
+                                    text_emitted = True
+                                    yield format_sse_chunk(
+                                        chunk_id=chat_id,
+                                        model=req.model,
+                                        content=event.text,
+                                    )
+                            elif isinstance(event, ToolCallEvent):
+                                # Keep-alive comment line so downstream clients do not time out
+                                yield f": agy running tool {event.tool_name}\n\n"
+                            elif isinstance(event, ToolResultEvent):
+                                # Keep-alive comment line when tool finishes
+                                yield f": agy finished tool {event.tool_name}\n\n"
+                            elif isinstance(event, ResultEvent):
                                 if not ephemeral:
-                                    _session_map[session_key] = active_conv_id
-                                    await save_session_map_async(_session_map)
-
-                        if isinstance(event, TextDeltaEvent):
-                            if event.text:
-                                text_emitted = True
+                                    evicted = touch_session(
+                                        session_key,
+                                        cwd=req.cwd,
+                                        effort=req.effort,
+                                        home=req.home,
+                                    )
+                                    for old_cid in evicted:
+                                        await asyncio.to_thread(purge_conversation_artifacts, old_cid)
+                                    if commit_hash:
+                                        _system_hashes[session_key] = commit_hash
+                                if not text_emitted and event.response:
+                                    text_emitted = True
+                                    yield format_sse_chunk(
+                                        chunk_id=chat_id,
+                                        model=req.model,
+                                        content=event.response,
+                                    )
+                                if not text_emitted:
+                                    logger.warning("Empty response from agy for session %s (model=%s)", session_key, model)
+                                    yield format_sse_chunk(
+                                        chunk_id=chat_id,
+                                        model=req.model,
+                                        content="\n[Error: Empty response from agy]",
+                                        finish_reason="error",
+                                    )
+                                    yield format_sse_done()
+                                    break
                                 yield format_sse_chunk(
                                     chunk_id=chat_id,
                                     model=req.model,
-                                    content=event.text,
+                                    finish_reason="stop",
                                 )
-                        elif isinstance(event, ToolCallEvent):
-                            # Keep-alive comment line so downstream clients do not time out
-                            yield f": agy running tool {event.tool_name}\n\n"
-                        elif isinstance(event, ToolResultEvent):
-                            # Keep-alive comment line when tool finishes
-                            yield f": agy finished tool {event.tool_name}\n\n"
-                        elif isinstance(event, ResultEvent):
-                            if not ephemeral and commit_hash:
-                                _system_hashes[session_key] = commit_hash
-                            if not text_emitted and event.response:
-                                text_emitted = True
-                                yield format_sse_chunk(
-                                    chunk_id=chat_id,
-                                    model=req.model,
-                                    content=event.response,
-                                )
-                            yield format_sse_chunk(
-                                chunk_id=chat_id,
-                                model=req.model,
-                                finish_reason="stop",
-                            )
-                            yield format_sse_done()
-                            break
+                                yield format_sse_done()
+                                break
+                    finally:
+                        await stream_gen.aclose()
 
                 # Clean up if this was a one-off ephemeral task
                 if ephemeral and created_conv_id:
@@ -378,18 +428,30 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
             else:
                 prompt_to_send, commit_hash = prompt, pending_sys_hash
 
+            cfg = _session_configs.get(session_key, {})
+            effective_cwd = req.cwd if req.cwd is not None else cfg.get("cwd")
+            effective_effort = req.effort if req.effort is not None else cfg.get("effort")
+
             resp = await client.chat(
                 prompt=prompt_to_send,
                 conversation_id=active_conv_id,
                 model=model,
-                cwd=req.cwd,
-                effort=req.effort,
+                cwd=effective_cwd,
+                effort=effective_effort,
                 add_dirs=image_dir_holder or None,
             )
 
             if resp.conversation_id and not ephemeral:
-                _session_map[session_key] = resp.conversation_id
+                evicted = touch_session(
+                    session_key,
+                    resp.conversation_id,
+                    cwd=req.cwd,
+                    effort=req.effort,
+                    home=req.home,
+                )
                 await save_session_map_async(_session_map)
+                for old_cid in evicted:
+                    await asyncio.to_thread(purge_conversation_artifacts, old_cid)
             if not ephemeral and commit_hash:
                 _system_hashes[session_key] = commit_hash
     except RuntimeError as e:
@@ -397,6 +459,10 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
 
     if resp.conversation_id and ephemeral:
         purge_conversation_artifacts(resp.conversation_id)
+
+    if not resp.text:
+        logger.warning("Empty non-streaming response from agy for session %s (model=%s)", session_key, model)
+        raise HTTPException(status_code=502, detail="Empty response from agy")
 
     return ChatCompletionResponse(
         id=chat_id,
@@ -447,3 +513,82 @@ async def delete_conversation(session_key: str):
             await asyncio.to_thread(save_session_map, _session_map)
     await asyncio.to_thread(purge_conversation_artifacts, cid)
     return {"status": "deleted", "session_key": session_key, "conversation_id": cid}
+
+
+_jobs: Dict[str, Dict[str, Any]] = {}
+
+
+@router.post("/v1/jobs")
+async def create_async_job(body: Dict[str, Any]):
+    """Spin up an agy task in the background and return job_id immediately."""
+    prompt = (body.get("prompt") or "").strip()
+    if not prompt:
+        raise HTTPException(status_code=400, detail="prompt is required")
+
+    job_id = f"job-{uuid.uuid4().hex[:10]}"
+    model = clean_model_name(body.get("model") or "gemini-3.8-flash-low")
+    cwd = body.get("cwd")
+    effort = body.get("effort")
+    conversation_id = body.get("conversation_id")
+    callback_url = body.get("callback_url")
+    notify_discord = body.get("notify_discord", True)
+
+    _jobs[job_id] = {"job_id": job_id, "status": "running", "model": model, "cwd": cwd}
+
+    async def _run_job():
+        client = get_client()
+        try:
+            resp = await client.chat(
+                prompt=prompt,
+                conversation_id=conversation_id,
+                model=model,
+                cwd=cwd,
+                effort=effort,
+            )
+            _jobs[job_id].update({
+                "status": "completed",
+                "conversation_id": resp.conversation_id,
+                "response": resp.text,
+                "usage": {
+                    "prompt_tokens": resp.usage.input_tokens,
+                    "completion_tokens": resp.usage.output_tokens,
+                    "total_tokens": resp.usage.total_tokens,
+                },
+            })
+            summary = f"agy job {job_id} completed ({cwd or 'default cwd'}):\n{(resp.text or '')[:1500]}"
+        except Exception as exc:
+            logger.error("Async job %s failed: %s", job_id, exc, exc_info=True)
+            _jobs[job_id].update({"status": "failed", "error": str(exc)})
+            summary = f"agy job {job_id} failed: {exc}"
+
+        if callback_url:
+            try:
+                import urllib.request
+                req = urllib.request.Request(
+                    callback_url,
+                    data=json.dumps(_jobs[job_id]).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                await asyncio.to_thread(urllib.request.urlopen, req, timeout=10)
+            except Exception as cb_exc:
+                logger.warning("Job %s callback failed: %s", job_id, cb_exc)
+
+        if notify_discord and shutil.which("lois-notify"):
+            try:
+                proc = await asyncio.create_subprocess_exec("lois-notify", summary)
+                await proc.wait()
+            except Exception as n_exc:
+                logger.warning("Job %s discord notify failed: %s", job_id, n_exc)
+
+    asyncio.create_task(_run_job())
+    return {"job_id": job_id, "status": "running"}
+
+
+@router.get("/v1/jobs/{job_id}")
+async def get_async_job(job_id: str):
+    """Check the status or result of an async agy job."""
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
+    return job

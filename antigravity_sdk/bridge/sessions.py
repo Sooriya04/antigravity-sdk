@@ -16,13 +16,16 @@ import os
 import shutil
 import sqlite3
 import tempfile
-from typing import Dict
+import time
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("antigravity.bridge.sessions")
 
 SESSION_FILE = os.path.expanduser(
     os.environ.get("AGY_BRIDGE_SESSION_FILE", "~/.antigravity/bridge_sessions.json")
 )
+SESSION_TTL_SECONDS = float(os.environ.get("AGY_BRIDGE_SESSION_TTL", "86400"))
+SESSION_MAX_ENTRIES = int(os.environ.get("AGY_BRIDGE_MAX_SESSIONS", "100"))
 _session_lock = asyncio.Lock()
 
 
@@ -59,6 +62,64 @@ async def save_session_map_async(m: Dict[str, str]):
 _session_map: Dict[str, str] = load_session_map()
 _system_hashes: Dict[str, str] = {}
 _session_locks: Dict[str, asyncio.Lock] = {}
+_session_last_used: Dict[str, float] = {k: time.time() for k in _session_map}
+_session_configs: Dict[str, Dict[str, Optional[str]]] = {}
+
+
+def touch_session(
+    session_key: str,
+    cid: Optional[str] = None,
+    *,
+    cwd: Optional[str] = None,
+    effort: Optional[str] = None,
+    home: Optional[str] = None,
+) -> List[str]:
+    """Update session timestamp/config and prune expired or excess LRU sessions, returning evicted cids."""
+    now = time.time()
+    if cid is not None:
+        _session_map[session_key] = cid
+    _session_last_used[session_key] = now
+    if any(v is not None for v in (cwd, effort, home)):
+        cfg = _session_configs.setdefault(session_key, {})
+        if cwd is not None:
+            cfg["cwd"] = cwd
+        if effort is not None:
+            cfg["effort"] = effort
+        if home is not None:
+            cfg["home"] = home
+    return prune_stale_sessions(now=now)
+
+
+def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
+    """Expire sessions past SESSION_TTL_SECONDS and evict oldest beyond SESSION_MAX_ENTRIES."""
+    current = now if now is not None else time.time()
+    evicted_cids: List[str] = []
+
+    if SESSION_TTL_SECONDS > 0:
+        expired = [
+            k for k in list(_session_map)
+            if current - _session_last_used.get(k, current) > SESSION_TTL_SECONDS
+        ]
+        for k in expired:
+            cid = _session_map.pop(k, None)
+            _system_hashes.pop(k, None)
+            _session_last_used.pop(k, None)
+            _session_configs.pop(k, None)
+            if cid:
+                evicted_cids.append(cid)
+
+    if SESSION_MAX_ENTRIES > 0 and len(_session_map) > SESSION_MAX_ENTRIES:
+        ordered = sorted(_session_map.keys(), key=lambda k: _session_last_used.get(k, 0.0))
+        excess = len(_session_map) - SESSION_MAX_ENTRIES
+        for k in ordered[:excess]:
+            cid = _session_map.pop(k, None)
+            _system_hashes.pop(k, None)
+            _session_last_used.pop(k, None)
+            _session_configs.pop(k, None)
+            if cid:
+                evicted_cids.append(cid)
+
+    return evicted_cids
 
 
 def _get_session_lock(session_key: str) -> asyncio.Lock:

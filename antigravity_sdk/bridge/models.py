@@ -15,10 +15,13 @@ class ChatCompletionRequest(BaseModel):
     messages: List[ChatMessage]
     stream: bool = False
     user: Optional[str] = None
+    session_id: Optional[str] = None
+    prompt_cache_key: Optional[str] = None
     temperature: Optional[float] = None
     max_tokens: Optional[int] = None
     effort: Optional[str] = None
     cwd: Optional[str] = None
+    home: Optional[str] = None
 
 
 class ModelCard(BaseModel):

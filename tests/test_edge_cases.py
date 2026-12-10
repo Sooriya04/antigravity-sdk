@@ -55,3 +55,77 @@ def test_get_session_lock_identity():
 
     assert lock_a1 is lock_a2
     assert lock_a1 is not lock_b
+
+
+def test_deterministic_fallback_and_context_invalidation():
+    from antigravity_sdk.bridge.models import ChatCompletionRequest, ChatMessage
+    from antigravity_sdk.bridge.routes import extract_prompt_and_conversation
+
+    # Separate first user messages without headers get distinct deterministic keys
+    r1 = ChatCompletionRequest(messages=[ChatMessage(role="user", content="Hello A")])
+    r2 = ChatCompletionRequest(messages=[ChatMessage(role="user", content="Hello B")])
+    _, _, k1, _, _ = extract_prompt_and_conversation(r1, {})
+    _, _, k2, _, _ = extract_prompt_and_conversation(r2, {})
+    assert k1.startswith("auto_")
+    assert k2.startswith("auto_")
+    assert k1 != k2
+
+    # prompt_cache_key and session_id are honored
+    r_cache = ChatCompletionRequest(
+        messages=[ChatMessage(role="user", content="Hi")],
+        prompt_cache_key="cache-123",
+    )
+    _, _, k_cache, _, _ = extract_prompt_and_conversation(r_cache, {})
+    assert k_cache == "cache-123"
+
+    # Context change (model/cwd/system) invalidates active session
+    sessions._session_map["ctx_sess"] = "conv_old"
+    req_init = ChatCompletionRequest(
+        model="gemini-3.8-flash-high",
+        cwd="/tmp/a",
+        messages=[
+            ChatMessage(role="system", content="Sys 1"),
+            ChatMessage(role="user", content="Turn 1"),
+        ],
+    )
+    _, conv1, _, _, pending1 = extract_prompt_and_conversation(req_init, {"x-session-id": "ctx_sess"})
+    assert conv1 == "conv_old"
+    sessions._system_hashes["ctx_sess"] = pending1 or "hash1"
+
+    req_changed = ChatCompletionRequest(
+        model="claude-sonnet-4-6",
+        cwd="/tmp/a",
+        messages=[
+            ChatMessage(role="system", content="Sys 1"),
+            ChatMessage(role="user", content="Turn 2"),
+        ],
+    )
+    _, conv2, _, _, _ = extract_prompt_and_conversation(req_changed, {"x-session-id": "ctx_sess"})
+    assert conv2 is None
+    sessions._session_map.pop("ctx_sess", None)
+    sessions._system_hashes.pop("ctx_sess", None)
+
+
+def test_session_ttl_and_lru_pruning(monkeypatch):
+    sessions._session_map.clear()
+    sessions._session_last_used.clear()
+    monkeypatch.setattr(sessions, "SESSION_TTL_SECONDS", 10.0)
+    monkeypatch.setattr(sessions, "SESSION_MAX_ENTRIES", 2)
+
+    sessions._session_map["old"] = "cid_old"
+    sessions._session_last_used["old"] = 100.0
+    sessions._session_map["k1"] = "cid_1"
+    sessions._session_last_used["k1"] = 200.0
+    sessions._session_map["k2"] = "cid_2"
+    sessions._session_last_used["k2"] = 201.0
+
+    evicted = sessions.prune_stale_sessions(now=202.0)
+    assert "cid_old" in evicted
+    assert "old" not in sessions._session_map
+
+    evicted2 = sessions.touch_session("k3", "cid_3")
+    assert "cid_1" in evicted2
+    assert "k1" not in sessions._session_map
+    assert "k3" in sessions._session_map
+    sessions._session_map.clear()
+    sessions._session_last_used.clear()
