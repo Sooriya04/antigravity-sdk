@@ -1,4 +1,13 @@
-"""Typed exception hierarchy for the Antigravity SDK and OpenAI Bridge."""
+"""Typed exception hierarchy separating safe public messages from internal diagnostics.
+
+Use case:
+Provides structured errors for agy subprocesses and OpenAI-compatible bridge responses.
+
+Classes:
+- AntigravityError: Base exception with `public_message`, `detail`, and `to_openai_error()`.
+- ProcessExitError / AuthenticationError / RateLimitError / ModelNotFoundError: Classified CLI exits.
+- classify_process_exit(): Maps raw subprocess stderr into typed exceptions.
+"""
 
 from __future__ import annotations
 
@@ -11,16 +20,26 @@ class AntigravityError(Exception):
     http_status: int = 500
     error_type: str = "api_error"
     error_code: str = "antigravity_error"
+    default_public_message: Optional[str] = None
 
     def __init__(
         self,
         message: str,
         *,
+        public_message: Optional[str] = None,
+        detail: Optional[str] = None,
         hint: Optional[str] = None,
         conversation_id: Optional[str] = None,
     ) -> None:
         super().__init__(message)
         self.message = message
+        self.detail = detail if detail is not None else message
+        if public_message is not None:
+            self.public_message = public_message
+        elif self.default_public_message is not None:
+            self.public_message = self.default_public_message
+        else:
+            self.public_message = message
         self.hint = hint
         self.conversation_id = conversation_id
 
@@ -28,7 +47,7 @@ class AntigravityError(Exception):
         """Serialize this error in OpenAI-compatible JSON error format."""
         return {
             "error": {
-                "message": self.message,
+                "message": self.public_message,
                 "type": self.error_type,
                 "code": self.error_code,
             }
@@ -41,15 +60,18 @@ class BinaryNotFoundError(AntigravityError, FileNotFoundError):
     http_status = 503
     error_type = "service_unavailable"
     error_code = "binary_not_found"
+    default_public_message = "Antigravity CLI service is unavailable on this server."
 
     def __init__(
         self,
         message: str = "Could not find 'agy' executable in PATH or standard directories.",
         *,
         searched_paths: Optional[Sequence[str]] = None,
+        public_message: Optional[str] = None,
+        detail: Optional[str] = None,
         hint: Optional[str] = "Install the Antigravity CLI (`agy`) or pass `agy_path=` explicitly.",
     ) -> None:
-        super().__init__(message, hint=hint)
+        super().__init__(message, public_message=public_message, detail=detail, hint=hint)
         self.searched_paths = list(searched_paths or ())
 
 
@@ -59,6 +81,7 @@ class InvalidConfigurationError(AntigravityError, ValueError):
     http_status = 400
     error_type = "invalid_request_error"
     error_code = "invalid_configuration"
+    default_public_message = "Invalid server or request configuration."
 
 
 class UnsupportedParameterError(InvalidConfigurationError):
@@ -67,6 +90,10 @@ class UnsupportedParameterError(InvalidConfigurationError):
     http_status = 400
     error_type = "invalid_request_error"
     error_code = "unsupported_parameter"
+    default_public_message = None
+
+    def __init__(self, message: str, **kwargs: Any) -> None:
+        super().__init__(message, public_message=message, **kwargs)
 
 
 class ProcessStartError(AntigravityError):
@@ -75,6 +102,7 @@ class ProcessStartError(AntigravityError):
     http_status = 502
     error_type = "server_error"
     error_code = "process_start_failed"
+    default_public_message = "Failed to start the underlying agent process."
 
 
 class ProcessTimeoutError(AntigravityError, TimeoutError):
@@ -83,6 +111,7 @@ class ProcessTimeoutError(AntigravityError, TimeoutError):
     http_status = 504
     error_type = "timeout_error"
     error_code = "process_timeout"
+    default_public_message = "The request timed out while waiting for the agent."
 
     def __init__(
         self,
@@ -90,9 +119,17 @@ class ProcessTimeoutError(AntigravityError, TimeoutError):
         *,
         timeout_seconds: float,
         conversation_id: Optional[str] = None,
+        public_message: Optional[str] = None,
+        detail: Optional[str] = None,
         hint: Optional[str] = "Increase `AGY_TIMEOUT` or pass a higher timeout.",
     ) -> None:
-        super().__init__(message, hint=hint, conversation_id=conversation_id)
+        super().__init__(
+            message,
+            public_message=public_message,
+            detail=detail,
+            hint=hint,
+            conversation_id=conversation_id,
+        )
         self.timeout_seconds = timeout_seconds
 
 
@@ -102,6 +139,7 @@ class ProcessExitError(AntigravityError, RuntimeError):
     http_status = 502
     error_type = "server_error"
     error_code = "process_exit_error"
+    default_public_message = "The underlying agent process exited unexpectedly."
 
     def __init__(
         self,
@@ -110,9 +148,17 @@ class ProcessExitError(AntigravityError, RuntimeError):
         returncode: int,
         stderr: str = "",
         conversation_id: Optional[str] = None,
+        public_message: Optional[str] = None,
+        detail: Optional[str] = None,
         hint: Optional[str] = None,
     ) -> None:
-        super().__init__(message, hint=hint, conversation_id=conversation_id)
+        super().__init__(
+            message,
+            public_message=public_message,
+            detail=detail if detail is not None else (stderr or message),
+            hint=hint,
+            conversation_id=conversation_id,
+        )
         self.returncode = returncode
         self.stderr = stderr
 
@@ -123,6 +169,7 @@ class AuthenticationError(ProcessExitError):
     http_status = 401
     error_type = "authentication_error"
     error_code = "authentication_failed"
+    default_public_message = "Upstream authentication failed. Please check the CLI session."
 
 
 class RateLimitError(ProcessExitError):
@@ -131,6 +178,7 @@ class RateLimitError(ProcessExitError):
     http_status = 429
     error_type = "rate_limit_error"
     error_code = "rate_limit_exceeded"
+    default_public_message = "Upstream rate limit or quota exceeded (429). Please retry later."
 
 
 class ModelNotFoundError(ProcessExitError):
@@ -139,6 +187,7 @@ class ModelNotFoundError(ProcessExitError):
     http_status = 404
     error_type = "invalid_request_error"
     error_code = "model_not_found"
+    default_public_message = "The requested model is unavailable or not found."
 
 
 class StreamProtocolError(AntigravityError):
@@ -147,6 +196,7 @@ class StreamProtocolError(AntigravityError):
     http_status = 502
     error_type = "server_error"
     error_code = "stream_protocol_error"
+    default_public_message = "Received malformed output from the underlying agent stream."
 
 
 class AgentExecutionError(AntigravityError):
@@ -155,6 +205,7 @@ class AgentExecutionError(AntigravityError):
     http_status = 502
     error_type = "server_error"
     error_code = "agent_execution_error"
+    default_public_message = "The agent failed to complete the request."
 
     def __init__(
         self,
@@ -163,9 +214,17 @@ class AgentExecutionError(AntigravityError):
         status: str,
         conversation_id: Optional[str] = None,
         response: str = "",
+        public_message: Optional[str] = None,
+        detail: Optional[str] = None,
         hint: Optional[str] = None,
     ) -> None:
-        super().__init__(message, hint=hint, conversation_id=conversation_id)
+        super().__init__(
+            message,
+            public_message=public_message,
+            detail=detail,
+            hint=hint,
+            conversation_id=conversation_id,
+        )
         self.status = status
         self.response = response
 
@@ -176,6 +235,7 @@ class EmptyResponseError(AntigravityError):
     http_status = 502
     error_type = "server_error"
     error_code = "empty_response"
+    default_public_message = "The agent returned an empty response."
 
 
 def classify_process_exit(

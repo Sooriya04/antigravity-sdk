@@ -293,11 +293,11 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     if ephemeral and created_conv_id:
                         await asyncio.to_thread(purge_conversation_artifacts, created_conv_id)
                 except AntigravityError as e:
-                    logger.error("Antigravity error during streaming (%s): %s", e.error_code, e)
+                    logger.error("Antigravity error during streaming (%s): %s", e.error_code, e.detail)
                     if not terminal_sent:
                         terminal_sent = True
                         yield format_sse_error(
-                            e.message,
+                            e.public_message,
                             error_type=e.error_type,
                             code=e.error_code,
                         )
@@ -307,7 +307,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     if not terminal_sent:
                         terminal_sent = True
                         yield format_sse_error(
-                            str(e),
+                            "An unexpected internal error occurred.",
                             error_type="server_error",
                             code="internal_error",
                         )

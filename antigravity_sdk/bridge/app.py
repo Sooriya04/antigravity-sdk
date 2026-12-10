@@ -31,6 +31,7 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+logger = logging.getLogger("antigravity.bridge.app")
 
 
 @asynccontextmanager
@@ -107,6 +108,7 @@ _HTTP_ERROR_MAP = {
 
 @app.exception_handler(AntigravityError)
 async def antigravity_error_handler(_request: Request, exc: AntigravityError) -> JSONResponse:
+    logger.error("Bridge error (%s): %s", exc.error_code, exc.detail)
     return JSONResponse(status_code=exc.http_status, content=exc.to_openai_error())
 
 
@@ -139,6 +141,21 @@ async def validation_exception_handler(_request: Request, exc: RequestValidation
                 "message": message,
                 "type": "invalid_request_error",
                 "code": "invalid_request",
+            }
+        },
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+    logger.error("Unhandled exception in bridge request: %s", exc, exc_info=True)
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": {
+                "message": "An unexpected internal error occurred.",
+                "type": "server_error",
+                "code": "internal_error",
             }
         },
     )
