@@ -11,18 +11,18 @@ Functions:
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
-import shutil
 import uuid
+from contextlib import suppress
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from ..client import AsyncAntigravity
 from ..errors import AntigravityError, EmptyResponseError
 from ..types import ResultEvent, TextDeltaEvent, ToolCallEvent, ToolResultEvent
+from .jobs import create_job, get_job
 from .models import (
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -60,8 +60,16 @@ from .sse import format_sse_chunk, format_sse_done
 logger = logging.getLogger("antigravity.bridge.routes")
 router = APIRouter()
 
+DISCONNECT_POLL_INTERVAL = float(os.environ.get("AGY_BRIDGE_DISCONNECT_POLL", "0.25"))
 _client: Optional[AsyncAntigravity] = None
-_jobs: Dict[str, Dict[str, Any]] = {}
+
+
+async def _wait_for_disconnect(request: Request) -> None:
+    """Wait without busy-spinning until the client disconnects."""
+    while True:
+        await asyncio.sleep(DISCONNECT_POLL_INTERVAL)
+        if await request.is_disconnected():
+            return
 
 
 def get_client() -> AsyncAntigravity:
@@ -174,10 +182,23 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                         effort=effective_effort,
                         add_dirs=image_dir_holder or None,
                     )
+                    disconnect_task = asyncio.create_task(_wait_for_disconnect(request))
                     try:
-                        async for event in stream_gen:
-                            if await request.is_disconnected():
+                        while True:
+                            next_event_task = asyncio.create_task(stream_gen.__anext__())
+                            done, _ = await asyncio.wait(
+                                {next_event_task, disconnect_task},
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            if disconnect_task in done and next_event_task not in done:
+                                next_event_task.cancel()
+                                with suppress(asyncio.CancelledError, StopAsyncIteration):
+                                    await next_event_task
                                 logger.info("Client disconnected from stream for session %s, aborting", session_key)
+                                break
+                            try:
+                                event = next_event_task.result()
+                            except StopAsyncIteration:
                                 break
 
                             if event.conversation_id:
@@ -227,6 +248,9 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                 yield format_sse_done()
                                 break
                     finally:
+                        disconnect_task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await disconnect_task
                         await stream_gen.aclose()
 
                     if ephemeral and created_conv_id:
@@ -264,14 +288,33 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                 },
             )
 
-        resp = await client.chat(
-            prompt=prompt_to_send,
-            conversation_id=active_conv_id,
-            model=model,
-            cwd=effective_cwd,
-            effort=effective_effort,
-            add_dirs=image_dir_holder or None,
+        chat_task = asyncio.create_task(
+            client.chat(
+                prompt=prompt_to_send,
+                conversation_id=active_conv_id,
+                model=model,
+                cwd=effective_cwd,
+                effort=effective_effort,
+                add_dirs=image_dir_holder or None,
+            )
         )
+        disconnect_task = asyncio.create_task(_wait_for_disconnect(request))
+        try:
+            done, _ = await asyncio.wait(
+                {chat_task, disconnect_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if disconnect_task in done and not chat_task.done():
+                chat_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await chat_task
+                logger.info("Client disconnected from non-streaming request for session %s", session_key)
+                return Response(status_code=499)
+            resp = await chat_task
+        finally:
+            disconnect_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await disconnect_task
 
         if resp.conversation_id and not ephemeral:
             await _commit_session_turn(
@@ -353,74 +396,10 @@ async def delete_conversation(session_key: str):
 @router.post("/v1/jobs")
 async def create_async_job(body: Dict[str, Any]):
     """Spin up an agy task in the background and return job_id immediately."""
-    prompt = (body.get("prompt") or "").strip()
-    if not prompt:
-        raise HTTPException(status_code=400, detail="prompt is required")
-
-    job_id = f"job-{uuid.uuid4().hex[:10]}"
-    model = clean_model_name(body.get("model") or "gemini-3.8-flash-low")
-    cwd = body.get("cwd")
-    effort = body.get("effort")
-    conversation_id = body.get("conversation_id")
-    callback_url = body.get("callback_url")
-    notify_discord = body.get("notify_discord", True)
-
-    _jobs[job_id] = {"job_id": job_id, "status": "running", "model": model, "cwd": cwd}
-
-    async def _run_job():
-        client = get_client()
-        try:
-            resp = await client.chat(
-                prompt=prompt,
-                conversation_id=conversation_id,
-                model=model,
-                cwd=cwd,
-                effort=effort,
-            )
-            _jobs[job_id].update({
-                "status": "completed",
-                "conversation_id": resp.conversation_id,
-                "response": resp.text,
-                "usage": {
-                    "prompt_tokens": resp.usage.input_tokens,
-                    "completion_tokens": resp.usage.output_tokens,
-                    "total_tokens": resp.usage.total_tokens,
-                },
-            })
-            summary = f"agy job {job_id} completed ({cwd or 'default cwd'}):\n{(resp.text or '')[:1500]}"
-        except Exception as exc:
-            logger.error("Async job %s failed: %s", job_id, exc, exc_info=True)
-            _jobs[job_id].update({"status": "failed", "error": str(exc)})
-            summary = f"agy job {job_id} failed: {exc}"
-
-        if callback_url:
-            try:
-                import urllib.request
-                req = urllib.request.Request(
-                    callback_url,
-                    data=json.dumps(_jobs[job_id]).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                await asyncio.to_thread(urllib.request.urlopen, req, timeout=10)
-            except Exception as cb_exc:
-                logger.warning("Job %s callback failed: %s", job_id, cb_exc)
-
-        if notify_discord and shutil.which("lois-notify"):
-            try:
-                proc = await asyncio.create_subprocess_exec("lois-notify", summary)
-                await proc.wait()
-            except Exception as n_exc:
-                logger.warning("Job %s discord notify failed: %s", job_id, n_exc)
-
-    asyncio.create_task(_run_job())
-    return {"job_id": job_id, "status": "running"}
+    return create_job(body, get_client)
 
 
 @router.get("/v1/jobs/{job_id}")
 async def get_async_job(job_id: str):
     """Check the status or result of an async agy job."""
-    job = _jobs.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
-    return job
+    return get_job(job_id)

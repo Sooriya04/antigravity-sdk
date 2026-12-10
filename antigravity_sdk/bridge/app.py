@@ -1,13 +1,27 @@
-"""FastAPI application setup for the Antigravity OpenAI Bridge (`CORS`, optional Bearer auth, health check)."""
+"""FastAPI application setup and graceful shutdown lifespan for the Antigravity Bridge.
+
+Use case:
+Configures CORS, optional Bearer auth, OpenAI error handling, and shutdown cleanup.
+
+Functions:
+- lifespan(): Drains background jobs and terminates remaining bridge-owned agy processes.
+- optional_bearer_auth(): Enforces AGY_BRIDGE_API_KEY when configured.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+
 from ..errors import AntigravityError
+from ..process import terminate_all_active_processes
+from .jobs import set_accepting_jobs, shutdown_jobs
 from .routes import router
 
 logging.basicConfig(
@@ -15,10 +29,26 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Manage bridge startup and bounded graceful shutdown."""
+    set_accepting_jobs(True)
+    try:
+        yield
+    finally:
+        await shutdown_jobs()
+        try:
+            await asyncio.wait_for(terminate_all_active_processes(), timeout=3.0)
+        except asyncio.TimeoutError:
+            pass
+
+
 app = FastAPI(
     title="Antigravity OpenAI Bridge",
     description="Drop-in OpenAI-compatible server wrapping headless Antigravity (agy) CLI agent engine",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 _cors_origins = [
@@ -44,6 +74,7 @@ async def optional_bearer_auth(request: Request, call_next):
         if auth != f"Bearer {api_key}":
             return JSONResponse(status_code=401, content={"error": "Unauthorized"})
     return await call_next(request)
+
 
 app.include_router(router)
 

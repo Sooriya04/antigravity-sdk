@@ -35,6 +35,40 @@ from .types import (
 
 logger = logging.getLogger("antigravity.process")
 
+_active_processes: Dict[int, tuple[asyncio.subprocess.Process, Optional[int]]] = {}
+
+
+def register_active_process(
+    proc: asyncio.subprocess.Process,
+    pgid: Optional[int] = None,
+) -> None:
+    """Register an active bridge/SDK-owned subprocess for shutdown tracking."""
+    _active_processes[id(proc)] = (proc, pgid)
+
+
+def unregister_active_process(proc: asyncio.subprocess.Process) -> None:
+    """Remove a subprocess from the active registry after cleanup."""
+    _active_processes.pop(id(proc), None)
+
+
+def get_active_processes() -> List[tuple[asyncio.subprocess.Process, Optional[int]]]:
+    """Return a snapshot of currently tracked active subprocesses."""
+    return list(_active_processes.values())
+
+
+async def terminate_all_active_processes(grace_seconds: float = 1.5) -> int:
+    """Terminate and reap all tracked active subprocesses concurrently."""
+    snapshot = get_active_processes()
+    if not snapshot:
+        return 0
+    await asyncio.gather(
+        *(terminate_process_tree(proc, pgid, grace_seconds=grace_seconds) for proc, pgid in snapshot),
+        return_exceptions=True,
+    )
+    for proc, _ in snapshot:
+        unregister_active_process(proc)
+    return len(snapshot)
+
 
 def get_process_group_id(proc: asyncio.subprocess.Process) -> Optional[int]:
     """Return the POSIX process group ID for `proc` if available."""
@@ -232,6 +266,7 @@ async def run_agy_stream(
         raise ProcessStartError(f"Failed to start agy subprocess: {exc}") from exc
 
     pgid = get_process_group_id(proc)
+    register_active_process(proc, pgid)
     stderr_task: Optional[asyncio.Task[bytes]] = None
     current_conv_id: Optional[str] = conversation_id
     body_exc: Optional[BaseException] = None
@@ -358,6 +393,8 @@ async def run_agy_stream(
             cleanup_cancel = exc
         except Exception as exc:
             logger.debug("Ignoring cleanup error for agy process: %s", exc)
+        finally:
+            unregister_active_process(proc)
 
         stderr_bytes = b""
         if stderr_task is not None:

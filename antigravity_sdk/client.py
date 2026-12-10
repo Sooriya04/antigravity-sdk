@@ -22,8 +22,10 @@ from .errors import (
 from .process import (
     find_agy_binary,
     get_process_group_id,
+    register_active_process,
     run_agy_stream,
     terminate_process_tree,
+    unregister_active_process,
 )
 from .conversation import Conversation, AsyncConversation
 from .types import (
@@ -192,6 +194,7 @@ class AsyncAntigravity:
             raise ProcessStartError(f"Failed to start 'agy models': {exc}") from exc
 
         pgid = get_process_group_id(proc)
+        register_active_process(proc, pgid)
         timeout = float(os.environ.get("AGY_TIMEOUT", "300"))
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
@@ -204,6 +207,8 @@ class AsyncAntigravity:
         except BaseException:
             await terminate_process_tree(proc, pgid)
             raise
+        finally:
+            unregister_active_process(proc)
 
         if proc.returncode != 0:
             err = stderr.decode("utf-8", errors="replace").strip()
@@ -340,6 +345,7 @@ class Antigravity:
             task = state["task"]
             if loop is not None and task is not None and not loop.is_closed():
                 loop.call_soon_threadsafe(task.cancel)
+            t.join(timeout=2.0)
 
     def stream(
         self,
