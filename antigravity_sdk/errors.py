@@ -172,6 +172,15 @@ class AuthenticationError(ProcessExitError):
     default_public_message = "Upstream authentication failed. Please check the CLI session."
 
 
+class AuthorizationError(ProcessExitError):
+    """Raised when `agy` fails due to explicit permission or access denial."""
+
+    http_status = 403
+    error_type = "permission_error"
+    error_code = "authorization_failed"
+    default_public_message = "Upstream authorization failed. Permission denied."
+
+
 class RateLimitError(ProcessExitError):
     """Raised when `agy` fails due to upstream rate limits or quota exhaustion."""
 
@@ -188,6 +197,15 @@ class ModelNotFoundError(ProcessExitError):
     error_type = "invalid_request_error"
     error_code = "model_not_found"
     default_public_message = "The requested model is unavailable or not found."
+
+
+class UpstreamServiceError(ProcessExitError):
+    """Raised when `agy` fails due to upstream network or gateway errors."""
+
+    http_status = 502
+    error_type = "server_error"
+    error_code = "upstream_error"
+    default_public_message = "Upstream service unavailable or network failure."
 
 
 class StreamProtocolError(AntigravityError):
@@ -259,6 +277,15 @@ def classify_process_exit(
             hint="Run `agy` interactively or re-authenticate your Antigravity session.",
         )
 
+    if any(tok in lower for tok in ("permission denied", "access denied", "forbidden", "403")):
+        return AuthorizationError(
+            msg,
+            returncode=returncode,
+            stderr=cleaned,
+            conversation_id=conversation_id,
+            hint="Verify your account permissions for the requested resource or model.",
+        )
+
     if any(tok in lower for tok in ("rate limit", "too many requests", "quota", "429", "resource exhausted")):
         return RateLimitError(
             msg,
@@ -275,6 +302,35 @@ def classify_process_exit(
             stderr=cleaned,
             conversation_id=conversation_id,
             hint="Run `agy-sdk models` to list available model names.",
+        )
+
+    if any(
+        tok in lower
+        for tok in (
+            "connection reset",
+            "connection refused",
+            "econnrefused",
+            "econnreset",
+            "name or service not known",
+            "temporary failure in name resolution",
+            "dns resolution",
+            "getaddrinfo failed",
+            "service unavailable",
+            "bad gateway",
+            "gateway timeout",
+            "upstream error",
+            "upstream connect error",
+            "http 502",
+            "http 503",
+            "http 504",
+        )
+    ):
+        return UpstreamServiceError(
+            msg,
+            returncode=returncode,
+            stderr=cleaned,
+            conversation_id=conversation_id,
+            hint="Check network connectivity and upstream service status, then retry.",
         )
 
     return ProcessExitError(

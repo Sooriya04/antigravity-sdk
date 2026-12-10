@@ -9,6 +9,7 @@ from .errors import (
     AgentExecutionError,
     AntigravityError,
     AuthenticationError,
+    AuthorizationError,
     BinaryNotFoundError,
     EmptyResponseError,
     InvalidConfigurationError,
@@ -18,6 +19,7 @@ from .errors import (
     ProcessTimeoutError,
     RateLimitError,
     StreamProtocolError,
+    UpstreamServiceError,
 )
 from .types import (
     ChatResponse,
@@ -45,8 +47,10 @@ __all__ = [
     "ProcessTimeoutError",
     "ProcessExitError",
     "AuthenticationError",
+    "AuthorizationError",
     "RateLimitError",
     "ModelNotFoundError",
+    "UpstreamServiceError",
     "StreamProtocolError",
     "AgentExecutionError",
     "EmptyResponseError",

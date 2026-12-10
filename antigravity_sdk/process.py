@@ -293,6 +293,8 @@ async def run_agy_stream(
     stderr_task: Optional[asyncio.Task[bytes]] = None
     current_conv_id: Optional[str] = conversation_id
     body_exc: Optional[BaseException] = None
+    malformed_lines = 0
+    valid_events = 0
 
     try:
         if proc.stdin is not None:
@@ -327,7 +329,13 @@ async def run_agy_stream(
             try:
                 data = json.loads(line)
             except json.JSONDecodeError:
+                malformed_lines += 1
                 logger.warning("Unparseable output from agy: %s", line)
+                continue
+
+            if not isinstance(data, dict):
+                malformed_lines += 1
+                logger.warning("Unexpected non-object JSON output from agy")
                 continue
 
             event_type = data.get("event")
@@ -336,6 +344,7 @@ async def run_agy_stream(
                 current_conv_id = conv_id
 
             if event_type == "init":
+                valid_events += 1
                 init_info = data.get("init", {})
                 yield InitEvent(
                     event_type="init",
@@ -347,6 +356,7 @@ async def run_agy_stream(
                 )
 
             elif event_type == "step_update":
+                valid_events += 1
                 update = data.get("step_update", {})
                 step_type = update.get("step_type")
                 state = update.get("state")
@@ -391,6 +401,7 @@ async def run_agy_stream(
                         )
 
             elif event_type == "result":
+                valid_events += 1
                 res = data.get("result", {})
                 res_conv_id = res.get("conversation_id") or current_conv_id
                 yield ResultEvent(
@@ -435,5 +446,12 @@ async def run_agy_stream(
             raise classify_process_exit(
                 proc.returncode,
                 stderr_msg,
+                conversation_id=current_conv_id,
+            )
+
+        if body_exc is None and malformed_lines > 0 and valid_events == 0:
+            raise StreamProtocolError(
+                "agy exited without valid stream events after emitting malformed stdout",
+                detail=f"{malformed_lines} malformed stdout line(s) with 0 valid events",
                 conversation_id=current_conv_id,
             )
