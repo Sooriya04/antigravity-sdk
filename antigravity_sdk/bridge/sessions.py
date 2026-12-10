@@ -1,9 +1,12 @@
-"""Bridge session persistence, per-session locking, and artifact cleanup.
+"""Session persistence, per-session locking, and artifact cleanup.
 
-Manages:
-- `load_session_map()` / `save_session_map_async()`: Atomic JSON persistence of session-to-conversation mappings.
-- `_get_session_lock(session_key)`: Per-session asyncio.Lock to serialize concurrent turns.
-- `purge_conversation_artifacts(cid)`: Cleans up temporary/ephemeral agy CLI conversation files and DB entries.
+Use case:
+Maintains conversation-to-session mappings and isolation across bridge requests.
+
+Functions:
+- save_session_map_async(): Snapshots and atomically persists session mappings.
+- touch_session() / prune_stale_sessions(): Updates timestamps and evicts stale sessions.
+- get_reset_epoch() / bump_reset_epoch(): Coordinates resets with in-flight turns.
 """
 
 from __future__ import annotations
@@ -42,21 +45,28 @@ def load_session_map() -> Dict[str, str]:
 
 def save_session_map(m: Dict[str, str]):
     """Atomically write the session map to disk."""
+    temp_name: Optional[str] = None
     try:
-        os.makedirs(os.path.dirname(SESSION_FILE), exist_ok=True)
         dir_name = os.path.dirname(SESSION_FILE)
+        os.makedirs(dir_name, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=dir_name, delete=False) as tf:
-            json.dump(m, tf, indent=2)
             temp_name = tf.name
+            json.dump(m, tf, indent=2)
         os.replace(temp_name, SESSION_FILE)
     except Exception as e:
+        if temp_name and os.path.exists(temp_name):
+            try:
+                os.remove(temp_name)
+            except OSError:
+                pass
         logger.warning("Failed to save session map: %s", e)
 
 
-async def save_session_map_async(m: Dict[str, str]):
-    """Persist the session map off the event loop under _session_lock."""
+async def save_session_map_async(m: Optional[Dict[str, str]] = None):
+    """Snapshot the session map on the event loop and persist off-thread under _session_lock."""
     async with _session_lock:
-        await asyncio.to_thread(save_session_map, m)
+        snapshot = dict(_session_map if m is None else m)
+        await asyncio.to_thread(save_session_map, snapshot)
 
 
 _session_map: Dict[str, str] = load_session_map()
@@ -64,6 +74,19 @@ _system_hashes: Dict[str, str] = {}
 _session_locks: Dict[str, asyncio.Lock] = {}
 _session_last_used: Dict[str, float] = {k: time.time() for k in _session_map}
 _session_configs: Dict[str, Dict[str, Optional[str]]] = {}
+_reset_epoch: int = 0
+
+
+def get_reset_epoch() -> int:
+    """Return the current global session-reset generation."""
+    return _reset_epoch
+
+
+def bump_reset_epoch() -> int:
+    """Increment and return the global session-reset generation."""
+    global _reset_epoch
+    _reset_epoch += 1
+    return _reset_epoch
 
 
 def touch_session(
@@ -105,6 +128,9 @@ def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
             _system_hashes.pop(k, None)
             _session_last_used.pop(k, None)
             _session_configs.pop(k, None)
+            lock = _session_locks.get(k)
+            if lock is not None and not lock.locked():
+                _session_locks.pop(k, None)
             if cid:
                 evicted_cids.append(cid)
 
@@ -116,6 +142,9 @@ def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
             _system_hashes.pop(k, None)
             _session_last_used.pop(k, None)
             _session_configs.pop(k, None)
+            lock = _session_locks.get(k)
+            if lock is not None and not lock.locked():
+                _session_locks.pop(k, None)
             if cid:
                 evicted_cids.append(cid)
 
