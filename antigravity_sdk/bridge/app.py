@@ -108,7 +108,7 @@ _HTTP_ERROR_MAP = {
 
 @app.exception_handler(AntigravityError)
 async def antigravity_error_handler(_request: Request, exc: AntigravityError) -> JSONResponse:
-    logger.error("Bridge error (%s): %s", exc.error_code, exc.detail)
+    logger.error("Bridge error (%s, status=%d): %s", exc.error_code, exc.http_status, exc.detail)
     return JSONResponse(status_code=exc.http_status, content=exc.to_openai_error())
 
 

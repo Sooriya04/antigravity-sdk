@@ -239,3 +239,54 @@ def test_streaming_and_non_streaming_success_unaffected():
                 assert "".join(c.choices[0].delta.content or "" for c in chunks) == "ok"
 
     asyncio.run(_run())
+
+
+def test_nonzero_agy_exit_logs_error_once_at_api_boundary(tmp_path, caplog):
+    import stat
+    import sys
+    from antigravity_sdk.client import AsyncAntigravity
+
+    script = tmp_path / "fail_agy.py"
+    script.write_text(
+        f"#!{sys.executable}\nimport sys; sys.stdin.readline(); sys.stderr.write('401 unauthorized\\n'); sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+            with patch("antigravity_sdk.bridge.routes.get_client", return_value=AsyncAntigravity(agy_path=str(script))):
+                # Non-streaming
+                caplog.clear()
+                with caplog.at_level(logging.DEBUG, logger="antigravity"):
+                    res = await hc.post(
+                        "/v1/chat/completions",
+                        json={"model": "gemini-3.8-flash-high", "messages": [{"role": "user", "content": "hi"}]},
+                    )
+                assert res.status_code == 401
+                err_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+                dbg_records = [r for r in caplog.records if r.levelno == logging.DEBUG and "agy exited with" in r.message]
+                assert len(err_records) == 1
+                assert err_records[0].name == "antigravity.bridge.app"
+                assert len(dbg_records) == 1
+
+                # Streaming
+                caplog.clear()
+                with caplog.at_level(logging.DEBUG, logger="antigravity"):
+                    res_s = await hc.post(
+                        "/v1/chat/completions",
+                        json={
+                            "model": "gemini-3.8-flash-high",
+                            "stream": True,
+                            "messages": [{"role": "user", "content": "hi"}],
+                        },
+                    )
+                assert res_s.status_code == 200
+                err_records_s = [r for r in caplog.records if r.levelno == logging.ERROR]
+                dbg_records_s = [r for r in caplog.records if r.levelno == logging.DEBUG and "agy exited with" in r.message]
+                assert len(err_records_s) == 1
+                assert err_records_s[0].name == "antigravity.bridge.routes"
+                assert len(dbg_records_s) == 1
+
+    asyncio.run(_run())

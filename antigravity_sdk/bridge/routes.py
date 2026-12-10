@@ -293,7 +293,12 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     if ephemeral and created_conv_id:
                         await asyncio.to_thread(purge_conversation_artifacts, created_conv_id)
                 except AntigravityError as e:
-                    logger.error("Antigravity error during streaming (%s): %s", e.error_code, e.detail)
+                    logger.error(
+                        "Antigravity error during streaming (%s, status=%d): %s",
+                        e.error_code,
+                        e.http_status,
+                        e.detail,
+                    )
                     if not terminal_sent:
                         terminal_sent = True
                         yield format_sse_error(

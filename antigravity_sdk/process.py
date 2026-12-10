@@ -442,7 +442,7 @@ async def run_agy_stream(
 
         if body_exc is None and proc.returncode and proc.returncode not in (0, -15, -9):
             stderr_msg = stderr_bytes.decode("utf-8", errors="replace").strip()
-            logger.error("agy exited with %d: %s", proc.returncode, stderr_msg)
+            logger.debug("agy exited with %d: %s", proc.returncode, stderr_msg)
             raise classify_process_exit(
                 proc.returncode,
                 stderr_msg,
