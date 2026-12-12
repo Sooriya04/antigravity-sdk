@@ -1,6 +1,6 @@
 # Antigravity SDK (`antigravity-sdk`)
 
-[README](README.md) | [SDK Docs](docs/sdk.md) | [Bridge Docs](docs/bridge.md) | [License](LICENSE) | [Terms and Conditions](TERMS.md)
+[README](README.md) | [Installation](docs/installation.md) | [SDK Docs](docs/sdk.md) | [Bridge Docs](docs/bridge.md) | [License](LICENSE) | [Terms and Conditions](TERMS.md)
 
 > [!IMPORTANT]
 > **Terms & Acceptable Use:** This SDK wraps the official, unmodified **Antigravity (`agy`) CLI**. You are responsible for complying with **Google Antigravity's Terms of Service** ([antigravity.google/terms](https://antigravity.google/terms/), enforced by Antigravity, not this project)—violating them can result in account suspension or ban. See [TERMS.md](TERMS.md) for details.
