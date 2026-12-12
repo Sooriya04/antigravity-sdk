@@ -11,31 +11,29 @@ Bring the full agentic capabilities of Antigravity—including Gemini 3.8 Flash,
 
 ---
 
-## ⚡ Features
+## Features
 
-- 🐍 **Native Python SDK**: Simple, idiomatic `Antigravity` (sync) and `AsyncAntigravity` (async) clients.
-- 🌊 **Real-Time Token Streaming**: True SSE & generator streaming directly from `agy`'s NDJSON output.
-- 🛠️ **Agent Tool Interception**: Inspect and react to tool execution events (`run_command`, `view_file`, etc.) in real time.
-- 🧵 **Multi-Turn Sessions**: Stateful `Conversation` tracking with automatic UUID mapping and token accounting.
-- 🌐 **Drop-in OpenAI Bridge Server**: Run `agy-bridge --port 18790` to expose `/v1/chat/completions` and `/v1/models` to any OpenAI client or router.
+- **Native Python SDK**: Idiomatic `Antigravity` (sync) and `AsyncAntigravity` (async) clients.
+- **Real-Time Token Streaming**: True SSE and generator streaming directly from `agy`'s NDJSON output.
+- **Agent Tool Interception**: Inspect and react to tool execution events (`run_command`, `view_file`, etc.) in real time.
+- **Multi-Turn Sessions**: Stateful `Conversation` tracking with automatic UUID mapping and token accounting.
+- **Drop-in OpenAI Bridge Server**: Run `agy-bridge --port 18790` to expose `/v1/chat/completions` and `/v1/models` to any OpenAI client or router.
 
 ---
 
-## 🚀 Quickstart
+## Quickstart
 
 ### 1. Installation
 
 ```bash
-git clone https://github.com/Sooriya04/antigravity-sdk.git
-cd antigravity-sdk
-pip install -e .
+pip install antigravity-sdk
 # Or with bridge server dependencies:
-pip install -e ".[bridge]"
+pip install "antigravity-sdk[bridge]"
 # Or with bridge + openai client:
-pip install -e ".[all]"
+pip install "antigravity-sdk[all]"
 ```
 
-*(Ensure `agy` is installed and authenticated on your machine: run `agy --version` to verify.)*
+*(Ensure `agy` is installed and authenticated on your machine: run `agy --version` to verify. See [Installation Guide](docs/installation.md) for source installs and authentication details.)*
 
 ---
 
@@ -112,14 +110,14 @@ client = Antigravity()
 
 for event in client.stream_events("List the current directory contents."):
     if isinstance(event, ToolCallEvent):
-        print(f"🔧 Tool Invoked: {event.tool_name} -> {event.parameters}")
+        print(f"Tool Invoked: {event.tool_name} -> {event.parameters}")
     elif isinstance(event, ToolResultEvent):
-        print(f"✅ Tool Output ({event.duration_seconds:.2f}s):\n{event.output}")
+        print(f"Tool Output ({event.duration_seconds:.2f}s):\n{event.output}")
 ```
 
 ---
 
-## 🌉 OpenAI Bridge Server
+## OpenAI Bridge Server
 
 Start the local bridge to expose an OpenAI-compatible REST API:
 
@@ -161,7 +159,7 @@ print()
 
 ---
 
-## 🔐 Optional Dual-Account / Isolated Home Setup
+## Optional Dual-Account / Isolated Home Setup
 
 By default, `antigravity-sdk` and `agy-bridge` inherit your current OS environment and use your primary `agy` account.
 
@@ -215,12 +213,16 @@ If you want `agy-bridge` (or an SDK client) to use a **separate Antigravity acco
 
 ---
 
-## 📁 Repository Structure
+## Repository Structure
 
 ```
 antigravity-sdk/
 ├── pyproject.toml
 ├── README.md
+├── docs/
+│   ├── installation.md      # Installation, auth, and quickstart guide
+│   ├── sdk.md               # Python SDK & CLI reference
+│   └── bridge.md            # OpenAI bridge API & configuration reference
 ├── antigravity_sdk/
 │   ├── __init__.py          # Public exports
 │   ├── client.py            # Antigravity & AsyncAntigravity clients
