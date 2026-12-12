@@ -341,6 +341,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                 finally:
                     cleanup_image_dir(image_dir_holder)
                     session_lock.release()
+                    cleanup_session_lock(session_key)
 
             transferred_to_stream = True
             return StreamingResponse(
@@ -401,6 +402,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
         if not transferred_to_stream:
             cleanup_image_dir(image_dir_holder)
             session_lock.release()
+            cleanup_session_lock(session_key)
 
     if resp.conversation_id and ephemeral:
         await asyncio.to_thread(purge_conversation_artifacts, resp.conversation_id, effective_home)
@@ -448,16 +450,18 @@ async def reset_conversations():
 @router.delete("/v1/conversations/{session_key}")
 async def delete_conversation(session_key: str):
     """Reset a single session mapping and purge its conversation artifacts."""
-    async with _get_session_lock(session_key):
-        async with _session_lock:
-            cid = _session_map.pop(session_key, None)
-            _system_hashes.pop(session_key, None)
-            _session_last_used.pop(session_key, None)
-            _session_configs.pop(session_key, None)
-            if cid is None:
-                raise HTTPException(status_code=404, detail=f"Session '{session_key}' not found")
-            await asyncio.to_thread(save_session_map, dict(_session_map))
-    cleanup_session_lock(session_key)
+    try:
+        async with _get_session_lock(session_key):
+            async with _session_lock:
+                cid = _session_map.pop(session_key, None)
+                _system_hashes.pop(session_key, None)
+                _session_last_used.pop(session_key, None)
+                _session_configs.pop(session_key, None)
+                if cid is None:
+                    raise HTTPException(status_code=404, detail=f"Session '{session_key}' not found")
+                await asyncio.to_thread(save_session_map, dict(_session_map))
+    finally:
+        cleanup_session_lock(session_key)
     await asyncio.to_thread(purge_conversation_artifacts, cid)
     return {"status": "deleted", "session_key": session_key, "conversation_id": cid}
 

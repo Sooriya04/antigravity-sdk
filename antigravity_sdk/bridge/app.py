@@ -87,7 +87,7 @@ app.add_middleware(
 @app.middleware("http")
 async def optional_bearer_auth(request: Request, call_next):
     api_key = os.environ.get("AGY_BRIDGE_API_KEY")
-    if api_key and request.url.path not in ("/health", "/"):
+    if api_key and request.method != "OPTIONS" and request.url.path not in ("/health", "/"):
         auth = request.headers.get("Authorization", "")
         expected = f"Bearer {api_key}"
         if not hmac.compare_digest(auth.encode("utf-8"), expected.encode("utf-8")):

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import shutil
 from typing import AsyncGenerator, Generator, List, Optional
 
 from .errors import (
@@ -244,7 +243,7 @@ class AsyncAntigravity:
             # Strip spinner characters if present
             cleaned = line.split("...")[-1].strip() if "..." in line else line
             parts = cleaned.split()
-            if parts and not parts[0].startswith("⠋") and not parts[0].startswith("Fetch"):
+            if parts and not ("\u2800" <= parts[0][0] <= "\u28ff") and not parts[0].startswith("Fetch"):
                 models.append(parts[0])
 
         return models or [
@@ -310,6 +309,7 @@ class Antigravity:
         cwd: Optional[str] = None,
         effort: Optional[str] = None,
         add_dirs: Optional[List[str]] = None,
+        home: Optional[str] = None,
     ) -> ChatResponse:
         """Execute a full turn synchronously and return the ChatResponse."""
         return self._run(
@@ -320,6 +320,7 @@ class Antigravity:
                 cwd=cwd,
                 effort=effort,
                 add_dirs=add_dirs,
+                home=home,
             )
         )
 
@@ -380,6 +381,7 @@ class Antigravity:
         cwd: Optional[str] = None,
         effort: Optional[str] = None,
         add_dirs: Optional[List[str]] = None,
+        home: Optional[str] = None,
     ) -> Generator[str, None, None]:
         """Stream text tokens synchronously."""
         return self._run_generator_sync(
@@ -390,6 +392,7 @@ class Antigravity:
                 cwd=cwd,
                 effort=effort,
                 add_dirs=add_dirs,
+                home=home,
             )
         )
 
@@ -401,6 +404,7 @@ class Antigravity:
         cwd: Optional[str] = None,
         effort: Optional[str] = None,
         add_dirs: Optional[List[str]] = None,
+        home: Optional[str] = None,
     ) -> Generator[Event, None, None]:
         """Stream typed events synchronously."""
         return self._run_generator_sync(
@@ -411,12 +415,13 @@ class Antigravity:
                 cwd=cwd,
                 effort=effort,
                 add_dirs=add_dirs,
+                home=home,
             )
         )
 
-    def list_models(self) -> List[str]:
+    def list_models(self, home: Optional[str] = None) -> List[str]:
         """Fetch list of supported models synchronously."""
-        return self._run(self._async_client.list_models())
+        return self._run(self._async_client.list_models(home=home))
 
     def conversation(
         self,

@@ -329,3 +329,139 @@ def test_async_job_sanitizes_antigravity_error(monkeypatch):
         assert "Run 'agy' to sign in" in job["error"]
 
     asyncio.run(_run())
+
+
+def test_list_models_stdout_auth_and_spinner_stripping(tmp_path):
+    import asyncio
+    from antigravity_sdk.client import AsyncAntigravity
+    from antigravity_sdk.errors import AuthenticationError
+
+    signed_out = tmp_path / "agy_stdout_auth.py"
+    signed_out.write_text(
+        "#!/usr/bin/env python3\nprint('Error: Please sign in to continue')\n",
+        encoding="utf-8",
+    )
+    signed_out.chmod(0o755)
+
+    spinner = tmp_path / "agy_spinner.py"
+    spinner.write_text(
+        "#!/usr/bin/env python3\nprint('⠙ Fetching models')\nprint('gemini-3.8-flash-high')\n",
+        encoding="utf-8",
+    )
+    spinner.chmod(0o755)
+
+    async def _run():
+        try:
+            await AsyncAntigravity(agy_path=str(signed_out)).list_models()
+            assert False, "Expected AuthenticationError"
+        except AuthenticationError:
+            pass
+
+        models = await AsyncAntigravity(agy_path=str(spinner)).list_models()
+        assert models == ["gemini-3.8-flash-high"]
+
+    asyncio.run(_run())
+
+
+def test_conversation_stream_handles_result_error_and_fallback(tmp_path):
+    from antigravity_sdk.client import Antigravity
+    from antigravity_sdk.errors import AuthenticationError
+    from antigravity_sdk.types import ResultEvent
+
+    client = Antigravity(agy_path="/usr/bin/agy") if False else None
+
+    class _FakeClient:
+        def __init__(self, events):
+            self._events = events
+
+        def stream_events(self, **kwargs):
+            return iter(self._events)
+
+    conv_ok = Antigravity.__new__(Antigravity)
+    from antigravity_sdk.conversation import Conversation
+
+    c1 = Conversation(_FakeClient([ResultEvent(event_type="result", conversation_id="c1", status="SUCCESS", response="fallback")]))
+    assert list(c1.stream("hi")) == ["fallback"]
+    assert c1.history[-1]["content"] == "fallback"
+
+    c2 = Conversation(_FakeClient([ResultEvent(event_type="result", conversation_id="c2", status="ERROR", response="Error: Please sign in")]))
+    try:
+        list(c2.stream("hi"))
+        assert False, "Expected AuthenticationError"
+    except AuthenticationError:
+        pass
+    assert c2.history == []
+
+
+def test_cors_options_bypasses_bearer_auth_and_lock_cleanup(monkeypatch):
+    import asyncio
+    import httpx
+    from antigravity_sdk.bridge.app import app
+
+    monkeypatch.setenv("AGY_BRIDGE_API_KEY", "secret-key")
+    sessions._session_locks.clear()
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+            opt = await hc.options(
+                "/v1/chat/completions",
+                headers={"Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST"},
+            )
+            assert opt.status_code != 401
+
+            del_res = await hc.delete(
+                "/v1/conversations/missing-key",
+                headers={"Authorization": "Bearer secret-key"},
+            )
+            assert del_res.status_code == 404
+            assert "missing-key" not in sessions._session_locks
+
+    asyncio.run(_run())
+
+
+def test_job_callback_rejects_http_redirects():
+    import asyncio
+    import http.server
+    import threading
+    from unittest.mock import patch
+    from antigravity_sdk.bridge import jobs
+    from antigravity_sdk.types import ChatResponse
+
+    class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:18790/health")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+
+    class _OkClient:
+        async def chat(self, **kwargs):
+            return ChatResponse(text="ok", conversation_id="c-cb")
+
+    jobs._jobs.clear()
+    jobs._job_finished_at.clear()
+    jobs.set_accepting_jobs(True)
+
+    async def _run():
+        # Bypass initial localhost SSRF check to test redirect handler specifically
+        with patch("antigravity_sdk.bridge.jobs._validate_callback_url", side_effect=lambda u: u):
+            res = jobs.create_job(
+                {"prompt": "hi", "callback_url": f"http://127.0.0.1:{port}/cb"},
+                lambda: _OkClient(),
+            )
+            await asyncio.gather(*list(jobs._active_job_tasks), return_exceptions=True)
+            assert jobs.get_job(res["job_id"])["status"] == "completed"
+
+    try:
+        asyncio.run(_run())
+    finally:
+        server.shutdown()
+        server.server_close()

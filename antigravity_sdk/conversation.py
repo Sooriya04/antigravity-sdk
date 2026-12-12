@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, Generator, List, Optional
 
+from .errors import classify_result_error
 from .types import (
     ChatResponse,
     Event,
@@ -81,7 +82,17 @@ class _ConversationStateMixin:
                     duration_seconds=event.duration_seconds,
                 )
         elif isinstance(event, ResultEvent):
+            if event.status and event.status.upper() != "SUCCESS":
+                raise classify_result_error(
+                    event.status,
+                    response="".join(collected) or event.response,
+                    raw=event.raw,
+                    conversation_id=self.conversation_id,
+                )
             _add_usage(self.cumulative_usage, event.usage)
+            if not collected and event.response:
+                collected.append(event.response)
+                return event.response
         return None
 
     def _finalize_stream_turn(
