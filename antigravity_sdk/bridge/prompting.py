@@ -62,7 +62,14 @@ def cleanup_image_dir(image_dir_holder: Optional[List[str]]) -> None:
 
 
 def validate_request_parameters(req: ChatCompletionRequest) -> None:
-    """Reject OpenAI parameters that agy cannot honor with an explicit 400 error."""
+    """Reject unsupported OpenAI parameters only when AGY_BRIDGE_STRICT_PARAMS is enabled.
+
+    By default, standard OpenAI client parameters (such as ``tools``, ``temperature``,
+    ``max_tokens``) are tolerated and ignored so agent clients like Hermes work out of
+    the box.
+    """
+    if os.environ.get("AGY_BRIDGE_STRICT_PARAMS", "").lower() not in ("1", "true", "yes"):
+        return
     for param in _UNSUPPORTED_PARAMETERS:
         val = getattr(req, param, None)
         if val is None:

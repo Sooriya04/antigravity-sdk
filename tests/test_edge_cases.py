@@ -48,6 +48,16 @@ def test_session_map_atomic_save_and_reload(tmp_path, monkeypatch):
     assert sessions.load_session_map() == data
 
 
+def test_default_session_file_path_is_pypi_neutral(monkeypatch):
+    import os
+
+    monkeypatch.delenv("AGY_BRIDGE_SESSION_FILE", raising=False)
+    assert sessions.resolve_session_file() == os.path.expanduser("~/.antigravity-sdk/bridge_sessions.json")
+
+    monkeypatch.setenv("AGY_BRIDGE_SESSION_FILE", "/tmp/custom_bridge_sessions.json")
+    assert sessions.resolve_session_file() == "/tmp/custom_bridge_sessions.json"
+
+
 def test_get_session_lock_identity():
     lock_a1 = sessions._get_session_lock("session-a")
     lock_a2 = sessions._get_session_lock("session-a")

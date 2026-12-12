@@ -25,9 +25,14 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("antigravity.bridge.sessions")
 
-SESSION_FILE = os.path.expanduser(
-    os.environ.get("AGY_BRIDGE_SESSION_FILE", "~/.antigravity/bridge_sessions.json")
-)
+def resolve_session_file() -> str:
+    """Resolve the session persistence file path from env or PyPI-neutral default."""
+    return os.path.expanduser(
+        os.environ.get("AGY_BRIDGE_SESSION_FILE", "~/.antigravity-sdk/bridge_sessions.json")
+    )
+
+
+SESSION_FILE = resolve_session_file()
 SESSION_TTL_SECONDS = float(os.environ.get("AGY_BRIDGE_SESSION_TTL", "86400"))
 SESSION_MAX_ENTRIES = int(os.environ.get("AGY_BRIDGE_MAX_SESSIONS", "100"))
 _session_lock = asyncio.Lock()

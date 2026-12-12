@@ -241,3 +241,94 @@ def test_openai_client_streaming_success_regression():
                 assert finish_reasons == ["stop"]
 
     asyncio.run(_run())
+
+
+def test_signed_out_agy_returns_401_on_models_and_chat(tmp_path):
+    script = tmp_path / "fake_agy_logged_out.py"
+    script.write_text(
+        """#!/usr/bin/env python3
+import json, sys
+if len(sys.argv) > 1 and sys.argv[1] == "models":
+    sys.stderr.write("Error: Please sign in to Antigravity first.\\n")
+    sys.exit(1)
+_ = sys.stdin.readline()
+sys.stdout.write(json.dumps({
+    "event": "result",
+    "conversation_id": "cid-auth",
+    "result": {
+        "status": "ERROR",
+        "response": "Error: Please sign in to Antigravity first.",
+    },
+}) + "\\n")
+sys.stdout.flush()
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    async def _run():
+        from antigravity_sdk.client import AsyncAntigravity
+
+        real_client = AsyncAntigravity(agy_path=str(script))
+        with patch("antigravity_sdk.bridge.routes.get_client", return_value=real_client):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+                models_res = await hc.get("/v1/models")
+                assert models_res.status_code == 401
+                models_err = models_res.json()["error"]
+                assert models_err["type"] == "authentication_error"
+                assert models_err["code"] == "authentication_failed"
+                assert "Run 'agy' to sign in" in models_err["message"]
+
+                model_res = await hc.get("/v1/models/gemini-3.8-flash-high")
+                assert model_res.status_code == 401
+
+                chat_res = await hc.post(
+                    "/v1/chat/completions",
+                    json={"model": "gemini-3.8-flash-high", "messages": [{"role": "user", "content": "hi"}]},
+                )
+                assert chat_res.status_code == 401
+                chat_err = chat_res.json()["error"]
+                assert chat_err["type"] == "authentication_error"
+                assert "Run 'agy' to sign in" in chat_err["message"]
+
+                stream_res = await hc.post(
+                    "/v1/chat/completions",
+                    json={
+                        "model": "gemini-3.8-flash-high",
+                        "stream": True,
+                        "messages": [{"role": "user", "content": "hi"}],
+                    },
+                )
+                assert stream_res.status_code == 200
+                data_lines = [
+                    line[len("data: "):]
+                    for line in stream_res.text.splitlines()
+                    if line.startswith("data: ") and line != "data: [DONE]"
+                ]
+                err_payload = json.loads(data_lines[-1])
+                assert err_payload["error"]["type"] == "authentication_error"
+                assert err_payload["error"]["code"] == "authentication_failed"
+                assert "Run 'agy' to sign in" in err_payload["error"]["message"]
+
+    asyncio.run(_run())
+
+
+def test_startup_warns_when_agy_is_signed_out(caplog):
+    import importlib
+
+    bridge_app = importlib.import_module("antigravity_sdk.bridge.app")
+
+    mock_client = MagicMock()
+    mock_client.list_models = AsyncMock(
+        side_effect=AuthenticationError("Error: Please sign in", returncode=1, stderr="Error: Please sign in")
+    )
+
+    async def _run():
+        with caplog.at_level("WARNING", logger="antigravity.bridge.app"):
+            with patch("antigravity_sdk.bridge.app.get_client", return_value=mock_client):
+                await bridge_app._check_agy_auth_on_startup()
+
+    asyncio.run(_run())
+    assert "not signed in" in caplog.text
+    assert "run 'agy' to sign in" in caplog.text.lower()

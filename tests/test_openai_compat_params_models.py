@@ -47,7 +47,8 @@ def _clean_bridge_state(tmp_path, monkeypatch):
         ("parallel_tool_calls", False),
     ],
 )
-def test_unsupported_parameters_return_openai_400(param, value):
+def test_unsupported_parameters_return_openai_400(param, value, monkeypatch):
+    monkeypatch.setenv("AGY_BRIDGE_STRICT_PARAMS", "1")
     async def _run():
         with patch("antigravity_sdk.bridge.routes.get_client", return_value=MagicMock()):
             transport = httpx.ASGITransport(app=app)
@@ -65,6 +66,35 @@ def test_unsupported_parameters_return_openai_400(param, value):
         assert err["type"] == "invalid_request_error"
         assert err["code"] == "unsupported_parameter"
         assert param in err["message"]
+
+    asyncio.run(_run())
+
+
+def test_openai_tool_and_sampling_params_tolerated_by_default():
+    async def fake_chat(**kwargs):
+        return ChatResponse(text="ok", conversation_id="cid-tol", usage=Usage(total_tokens=2))
+
+    mock_client = MagicMock()
+    mock_client.chat = fake_chat
+
+    async def _run():
+        with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
+            "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
+        ):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+                res = await hc.post(
+                    "/v1/chat/completions",
+                    json={
+                        "model": "gemini-4-hydrogen-low",
+                        "messages": [{"role": "user", "content": "hello"}],
+                        "temperature": 0.7,
+                        "max_tokens": 512,
+                        "tools": [{"type": "function", "function": {"name": "f"}}],
+                        "tool_choice": "auto",
+                    },
+                )
+        assert res.status_code == 200
 
     asyncio.run(_run())
 
@@ -200,7 +230,8 @@ def test_identical_initial_prompts_without_session_id_are_isolated():
     assert seen_conv_ids == [None, None, None, "cid-3"]
 
 
-def test_openai_async_client_end_to_end_models_chat_and_errors():
+def test_openai_async_client_end_to_end_models_chat_and_errors(monkeypatch):
+    monkeypatch.setenv("AGY_BRIDGE_STRICT_PARAMS", "1")
     mock_client = MagicMock()
     mock_client.list_models = AsyncMock(return_value=["gemini-3.8-flash-high"])
     mock_client.chat = AsyncMock(

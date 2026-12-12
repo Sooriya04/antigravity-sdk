@@ -13,11 +13,13 @@ import shutil
 from typing import AsyncGenerator, Generator, List, Optional
 
 from .errors import (
-    AgentExecutionError,
+    AuthenticationError,
     BinaryNotFoundError,
     ProcessStartError,
     ProcessTimeoutError,
     classify_process_exit,
+    classify_result_error,
+    is_auth_error_text,
 )
 from .process import (
     find_agy_binary,
@@ -157,11 +159,11 @@ class AsyncAntigravity:
                 if event.response and not collected_text:
                     collected_text.append(event.response)
                 if status and status.upper() != "SUCCESS":
-                    raise AgentExecutionError(
-                        f"agy turn failed with status '{status}'",
-                        status=status,
-                        conversation_id=conv_id or None,
+                    raise classify_result_error(
+                        status,
                         response="".join(collected_text),
+                        raw=event.raw,
+                        conversation_id=conv_id or None,
                     )
 
         full_text = "".join(collected_text) if collected_text else ""
@@ -212,8 +214,16 @@ class AsyncAntigravity:
 
         if proc.returncode != 0:
             err = stderr.decode("utf-8", errors="replace").strip()
-            raise classify_process_exit(proc.returncode or 1, err, command="agy models")
+            out = stdout.decode("utf-8", errors="replace").strip()
+            raise classify_process_exit(proc.returncode or 1, err or out, command="agy models")
         output = stdout.decode("utf-8", errors="replace")
+        if is_auth_error_text(output):
+            raise AuthenticationError(
+                f"agy models failed due to missing authentication: {output.strip()}",
+                returncode=1,
+                stderr=output.strip(),
+                hint="Run 'agy' to sign in.",
+            )
 
         models: List[str] = []
         for line in output.splitlines():

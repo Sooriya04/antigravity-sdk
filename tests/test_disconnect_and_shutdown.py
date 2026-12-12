@@ -386,3 +386,51 @@ time.sleep(60)
     assert _wait_pid_gone(pids["parent"])
     assert _wait_pid_gone(pids["child"])
     assert get_active_processes() == []
+
+
+def test_sse_task_cancellation_while_agy_is_silent(tmp_path, caplog):
+    pid_file = tmp_path / "cancelled.pid"
+    fake_agy = _write_fake_agy(
+        tmp_path,
+        f"""
+import os, sys, time
+_ = sys.stdin.readline()
+with open({str(pid_file)!r}, "w") as f:
+    f.write(str(os.getpid()))
+time.sleep(60)
+""",
+    )
+
+    async def fake_is_disconnected(self):
+        return False
+
+    async def _run():
+        real_client = AsyncAntigravity(agy_path=fake_agy)
+        with patch("antigravity_sdk.bridge.routes.get_client", return_value=real_client), patch.object(
+            Request, "is_disconnected", fake_is_disconnected
+        ):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                async def _consume():
+                    async with client.stream(
+                        "POST",
+                        "/v1/chat/completions",
+                        headers={"x-session-id": "sse-cancel"},
+                        json={"model": "gemini-3.8-flash-high", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                    ) as resp:
+                        async for _line in resp.aiter_lines():
+                            pass
+
+                stream_task = asyncio.create_task(_consume())
+                while not pid_file.exists():
+                    await asyncio.sleep(0.01)
+                await asyncio.sleep(0.02)
+                stream_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await stream_task
+
+    asyncio.run(_run())
+    assert "already running" not in caplog.text
+    pid = int(pid_file.read_text(encoding="utf-8"))
+    assert _wait_pid_gone(pid)
+    assert get_active_processes() == []

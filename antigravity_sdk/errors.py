@@ -169,7 +169,7 @@ class AuthenticationError(ProcessExitError):
     http_status = 401
     error_type = "authentication_error"
     error_code = "authentication_failed"
-    default_public_message = "Upstream authentication failed. Please check the CLI session."
+    default_public_message = "Antigravity CLI is not signed in. Run 'agy' to sign in."
 
 
 class AuthorizationError(ProcessExitError):
@@ -256,6 +256,65 @@ class EmptyResponseError(AntigravityError):
     default_public_message = "The agent returned an empty response."
 
 
+_AUTH_ERROR_TOKENS = (
+    "unauthorized",
+    "auth failed",
+    "authentication",
+    "not logged in",
+    "not signed in",
+    "please sign in",
+    "sign in",
+    "login",
+    "invalid api key",
+    "unauthenticated",
+    "401",
+)
+
+
+def is_auth_error_text(text: str) -> bool:
+    """Return True when CLI output or error text indicates an unauthenticated session."""
+    lower = text.lower()
+    return any(tok in lower for tok in _AUTH_ERROR_TOKENS)
+
+
+def classify_result_error(
+    status: str,
+    *,
+    response: str = "",
+    raw: Optional[Dict[str, Any]] = None,
+    conversation_id: Optional[str] = None,
+) -> AntigravityError:
+    """Map a non-SUCCESS agy ResultEvent to AuthenticationError or AgentExecutionError."""
+    candidates = [response]
+    if isinstance(raw, dict):
+        res = raw.get("result")
+        if isinstance(res, dict):
+            for key in ("error", "message", "response"):
+                val = res.get(key)
+                if isinstance(val, str) and val:
+                    candidates.append(val)
+        for key in ("error", "message"):
+            val = raw.get(key)
+            if isinstance(val, str) and val:
+                candidates.append(val)
+    combined = "\n".join(c.strip() for c in candidates if c and c.strip())
+    if combined and is_auth_error_text(combined):
+        return AuthenticationError(
+            f"agy turn failed due to missing authentication: {combined}",
+            returncode=1,
+            stderr=combined,
+            conversation_id=conversation_id,
+            hint="Run 'agy' to sign in.",
+        )
+    return AgentExecutionError(
+        f"agy turn failed with status '{status}'",
+        status=status,
+        conversation_id=conversation_id,
+        response=response,
+        detail=combined or None,
+    )
+
+
 def classify_process_exit(
     returncode: int,
     stderr: str,
@@ -268,13 +327,13 @@ def classify_process_exit(
     lower = cleaned.lower()
     msg = f"{command} exited with code {returncode}: {cleaned or 'unknown error'}"
 
-    if any(tok in lower for tok in ("unauthorized", "auth failed", "authentication", "not logged in", "login", "invalid api key", "401")):
+    if is_auth_error_text(lower):
         return AuthenticationError(
             msg,
             returncode=returncode,
             stderr=cleaned,
             conversation_id=conversation_id,
-            hint="Run `agy` interactively or re-authenticate your Antigravity session.",
+            hint="Run 'agy' to sign in.",
         )
 
     if any(tok in lower for tok in ("permission denied", "access denied", "forbidden", "403")):

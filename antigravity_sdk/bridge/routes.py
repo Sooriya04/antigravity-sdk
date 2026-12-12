@@ -21,7 +21,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from ..client import AsyncAntigravity
-from ..errors import AgentExecutionError, AntigravityError, EmptyResponseError
+from ..errors import AntigravityError, AuthenticationError, EmptyResponseError, classify_result_error
 from ..types import ResultEvent, TextDeltaEvent, ToolCallEvent, ToolResultEvent
 from .jobs import create_job, get_job
 from .models import (
@@ -136,6 +136,8 @@ _DEFAULT_MODELS = [
 async def _fetch_available_models(client: AsyncAntigravity) -> List[str]:
     try:
         raw_models = await client.list_models()
+    except AuthenticationError:
+        raise
     except Exception as exc:
         logger.warning("Failed to fetch models from agy, using defaults: %s", exc)
         raw_models = list(_DEFAULT_MODELS)
@@ -203,6 +205,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                         add_dirs=image_dir_holder or None,
                     )
                     disconnect_task = asyncio.create_task(_wait_for_disconnect(request))
+                    next_event_task: Optional[asyncio.Task[Any]] = None
                     try:
                         while True:
                             next_event_task = asyncio.create_task(stream_gen.__anext__())
@@ -214,12 +217,15 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                 next_event_task.cancel()
                                 with suppress(asyncio.CancelledError, StopAsyncIteration):
                                     await next_event_task
+                                next_event_task = None
                                 logger.info("Client disconnected from stream for session %s, aborting", session_key)
                                 break
                             try:
                                 event = next_event_task.result()
                             except StopAsyncIteration:
+                                next_event_task = None
                                 break
+                            next_event_task = None
 
                             if event.conversation_id:
                                 created_conv_id = event.conversation_id
@@ -239,9 +245,10 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                 yield f": agy finished tool {event.tool_name}\n\n"
                             elif isinstance(event, ResultEvent):
                                 if event.status and event.status.upper() != "SUCCESS":
-                                    raise AgentExecutionError(
-                                        f"agy turn failed with status '{event.status}'",
-                                        status=event.status,
+                                    raise classify_result_error(
+                                        event.status,
+                                        response=event.response,
+                                        raw=event.raw,
                                         conversation_id=created_conv_id,
                                     )
                                 if not text_emitted and event.response:
@@ -285,6 +292,11 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                 terminal_sent = True
                                 break
                     finally:
+                        if next_event_task is not None:
+                            if not next_event_task.done():
+                                next_event_task.cancel()
+                            with suppress(asyncio.CancelledError, StopAsyncIteration, Exception):
+                                await next_event_task
                         disconnect_task.cancel()
                         with suppress(asyncio.CancelledError):
                             await disconnect_task

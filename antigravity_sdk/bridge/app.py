@@ -22,10 +22,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ..errors import AntigravityError
+from ..errors import AntigravityError, AuthenticationError
 from ..process import terminate_all_active_processes
 from .jobs import set_accepting_jobs, shutdown_jobs
-from .routes import router
+from .routes import get_client, router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -34,10 +34,24 @@ logging.basicConfig(
 logger = logging.getLogger("antigravity.bridge.app")
 
 
+async def _check_agy_auth_on_startup() -> None:
+    """Log a clear warning at startup if the underlying agy CLI is not signed in."""
+    try:
+        await asyncio.wait_for(get_client().list_models(), timeout=5.0)
+    except AuthenticationError:
+        logger.warning(
+            "Antigravity CLI (agy) is not signed in. Requests will return 401 until you run 'agy' to sign in."
+        )
+    except Exception:
+        # Missing binary, timeout, or transient failure; surfaced on request instead of blocking startup.
+        pass
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Manage bridge startup and bounded graceful shutdown."""
     set_accepting_jobs(True)
+    await _check_agy_auth_on_startup()
     try:
         yield
     finally:
