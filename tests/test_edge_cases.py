@@ -205,8 +205,8 @@ print(json.dumps({
     monkeypatch.setattr(routes, "_client", None)
     try:
         with monkeypatch.context() as m:
-            from antigravity_sdk import process as proc_mod
-            m.setattr(proc_mod, "find_agy_binary", lambda: str(script))
+            import antigravity_sdk.client as client_mod
+            m.setattr(client_mod, "find_agy_binary", lambda: str(script))
             client = routes.get_client()
             assert client.home == str(acct2)
     finally:
