@@ -65,7 +65,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Antigravity OpenAI Bridge",
     description="Drop-in OpenAI-compatible server wrapping headless Antigravity (agy) CLI agent engine",
-    version="0.1.1",
+    version="0.1.2",
     lifespan=lifespan,
 )
 

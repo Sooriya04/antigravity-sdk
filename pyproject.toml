@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "antigravity-sdk"
-version = "0.1.1"
+version = "0.1.2"
 description = "Python SDK and OpenAI-compatible bridge for Antigravity (agy) headless CLI agent engine"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 authors = [
-    { name = "Barbara Vane & Sooriya", email = "barbaravane2703@gmail.com" }
+    { name = "Sooriya", email = "sooriya.socials@gmail.com" }
 ]
 keywords = ["antigravity", "agy", "agent", "llm", "openai-bridge", "sdk"]
 dependencies = [
