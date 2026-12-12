@@ -87,7 +87,8 @@ def get_client() -> AsyncAntigravity:
     global _client
     if _client is None:
         skip_perms = os.environ.get("AGY_BRIDGE_SKIP_PERMISSIONS", "false").lower() in ("1", "true", "yes")
-        _client = AsyncAntigravity(dangerously_skip_permissions=skip_perms)
+        bridge_home = os.environ.get("AGY_BRIDGE_HOME") or os.environ.get("AGY_HOME") or None
+        _client = AsyncAntigravity(dangerously_skip_permissions=skip_perms, home=bridge_home)
     return _client
 
 
@@ -185,6 +186,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
         cfg = _session_configs.get(session_key, {})
         effective_cwd = req.cwd if req.cwd is not None else cfg.get("cwd")
         effective_effort = req.effort if req.effort is not None else cfg.get("effort")
+        effective_home = req.home if req.home is not None else cfg.get("home")
 
         if req.stream:
             created_ts = int(time.time())
@@ -203,6 +205,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                         cwd=effective_cwd,
                         effort=effective_effort,
                         add_dirs=image_dir_holder or None,
+                        home=effective_home,
                     )
                     disconnect_task = asyncio.create_task(_wait_for_disconnect(request))
                     next_event_task: Optional[asyncio.Task[Any]] = None
@@ -352,6 +355,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                 cwd=effective_cwd,
                 effort=effective_effort,
                 add_dirs=image_dir_holder or None,
+                home=effective_home,
             )
         )
         disconnect_task = asyncio.create_task(_wait_for_disconnect(request))

@@ -326,7 +326,7 @@ def test_startup_warns_when_agy_is_signed_out(caplog):
 
     async def _run():
         with caplog.at_level("WARNING", logger="antigravity.bridge.app"):
-            with patch("antigravity_sdk.bridge.app.get_client", return_value=mock_client):
+            with patch.object(bridge_app, "get_client", return_value=mock_client):
                 await bridge_app._check_agy_auth_on_startup()
 
     asyncio.run(_run())

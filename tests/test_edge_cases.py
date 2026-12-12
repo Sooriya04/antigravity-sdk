@@ -139,3 +139,75 @@ def test_session_ttl_and_lru_pruning(monkeypatch):
     assert "k3" in sessions._session_map
     sessions._session_map.clear()
     sessions._session_last_used.clear()
+
+
+def test_build_agy_env_cross_platform(tmp_path, monkeypatch):
+    import os
+    from antigravity_sdk.process import build_agy_env
+
+    assert build_agy_env(None) is None
+
+    iso_dir = tmp_path / "isolated_home"
+    monkeypatch.setattr(os, "name", "posix")
+    env_posix = build_agy_env(str(iso_dir))
+    assert env_posix is not None
+    assert env_posix["HOME"] == str(iso_dir)
+    assert env_posix["DBUS_SESSION_BUS_ADDRESS"] == ""
+    assert iso_dir.is_dir()
+
+    monkeypatch.setattr(os, "name", "nt")
+    env_win = build_agy_env(str(iso_dir))
+    assert env_win is not None
+    assert env_win["HOME"] == str(iso_dir)
+    assert env_win["USERPROFILE"] == str(iso_dir)
+
+
+def test_client_and_bridge_home_isolation(tmp_path, monkeypatch):
+    import asyncio
+    import os
+    from antigravity_sdk.bridge import routes
+    from antigravity_sdk.client import AsyncAntigravity
+
+    script = tmp_path / "fake_agy_env.py"
+    script.write_text(
+        """#!/usr/bin/env python3
+import json, os, sys
+if len(sys.argv) > 1 and sys.argv[1] == "models":
+    print(f"model-{os.path.basename(os.environ.get('HOME', ''))}")
+    sys.exit(0)
+_ = sys.stdin.readline()
+print(json.dumps({
+    "event": "result",
+    "conversation_id": "cid-home",
+    "result": {"status": "SUCCESS", "response": os.environ.get("HOME", "")},
+}))
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    acct2 = tmp_path / "acct_two"
+
+    async def _run():
+        isolated = AsyncAntigravity(agy_path=str(script), home=str(acct2))
+        models = await isolated.list_models()
+        assert models == ["model-acct_two"]
+        resp = await isolated.chat("hi")
+        assert resp.text == str(acct2)
+
+        default = AsyncAntigravity(agy_path=str(script))
+        resp_default = await default.chat("hi")
+        assert resp_default.text == os.environ.get("HOME", "")
+
+    asyncio.run(_run())
+
+    monkeypatch.setenv("AGY_BRIDGE_HOME", str(acct2))
+    monkeypatch.setattr(routes, "_client", None)
+    try:
+        with monkeypatch.context() as m:
+            from antigravity_sdk import process as proc_mod
+            m.setattr(proc_mod, "find_agy_binary", lambda: str(script))
+            client = routes.get_client()
+            assert client.home == str(acct2)
+    finally:
+        monkeypatch.setattr(routes, "_client", None)

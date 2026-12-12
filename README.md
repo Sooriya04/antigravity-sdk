@@ -161,6 +161,60 @@ print()
 
 ---
 
+## 🔐 Optional Dual-Account / Isolated Home Setup
+
+By default, `antigravity-sdk` and `agy-bridge` inherit your current OS environment and use your primary `agy` account.
+
+If you want `agy-bridge` (or an SDK client) to use a **separate Antigravity account** with its own credentials and quotas—while keeping your main `agy` terminal on your primary account—sign in manually using `agy` in an isolated home directory, then point the bridge or SDK at that directory:
+
+### 1. Sign in manually with `agy` (one-time per isolated directory)
+
+- **Linux:**
+  ```bash
+  HOME=~/.antigravity-bridge DBUS_SESSION_BUS_ADDRESS= agy
+  ```
+- **macOS:**
+  ```bash
+  HOME=~/.antigravity-bridge agy
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  $env:USERPROFILE="$HOME\.antigravity-bridge"; $env:HOME="$HOME\.antigravity-bridge"; agy
+  ```
+
+### 2. Run `agy-bridge` or the Python SDK against that directory
+
+- **Bridge CLI:**
+  ```bash
+  agy-bridge --home ~/.antigravity-bridge --port 18790
+  # Or via agy-sdk:
+  agy-sdk serve --home ~/.antigravity-bridge --port 18790
+  # Or via environment variable:
+  AGY_BRIDGE_HOME=~/.antigravity-bridge agy-bridge --port 18790
+  ```
+- **Python SDK:**
+  ```python
+  from antigravity_sdk import Antigravity
+
+  client = Antigravity(home="~/.antigravity-bridge")
+  resp = client.chat("Hello from the isolated account!")
+  ```
+
+*(When `home` is set, the SDK sets `HOME`—plus `USERPROFILE` on Windows and `DBUS_SESSION_BUS_ADDRESS=""` on Linux—for the spawned `agy` subprocess. If the isolated session is not signed in, `/v1/models` and `/v1/chat/completions` return `401 Unauthorized` with `"Run 'agy' to sign in."` and the bridge logs a startup warning.)*
+
+### Bridge Configuration Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `AGY_BRIDGE_HOME` / `AGY_HOME` | *(unset — uses OS home)* | Optional isolated home directory for `agy` credentials/config |
+| `AGY_BRIDGE_SESSION_FILE` | `~/.antigravity-sdk/bridge_sessions.json` | Path for persisting bridge session-to-conversation mappings |
+| `AGY_BRIDGE_STRICT_PARAMS` | `false` | Set to `1`/`true` to reject unsupported OpenAI params (`tools`, `temperature`, etc.) with `400` |
+| `AGY_BRIDGE_API_KEY` | *(unset)* | Optional Bearer token required on `/v1/*` requests |
+| `AGY_BRIDGE_SKIP_PERMISSIONS` | `false` | Set to `1`/`true` to pass `--dangerously-skip-permissions` to `agy` |
+| `AGY_TIMEOUT` | `300` | Per-line/command timeout in seconds for `agy` subprocesses |
+
+---
+
 ## 📁 Repository Structure
 
 ```

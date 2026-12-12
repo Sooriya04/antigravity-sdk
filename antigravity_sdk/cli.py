@@ -28,6 +28,7 @@ def main():
     serve_parser = subparsers.add_parser("serve", help="Start the OpenAI-compatible HTTP bridge server")
     serve_parser.add_argument("--host", default="127.0.0.1", help="Host to bind (default: 127.0.0.1)")
     serve_parser.add_argument("--port", type=int, default=18790, help="Port to listen on (default: 18790)")
+    serve_parser.add_argument("--home", default=None, help="Isolated home directory for agy credentials/config")
 
     args = parser.parse_args()
 
@@ -62,7 +63,7 @@ def main():
 
         elif args.subcommand == "serve":
             from .bridge.server import main as run_server
-            run_server(host=args.host, port=args.port)
+            run_server(host=args.host, port=args.port, home=args.home)
 
         else:
             parser.print_help()

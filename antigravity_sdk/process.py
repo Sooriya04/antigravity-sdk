@@ -201,6 +201,21 @@ async def terminate_process_tree(
         raise pending_cancel
 
 
+def build_agy_env(home: Optional[str] = None) -> Optional[Dict[str, str]]:
+    """Build an isolated subprocess environment when a custom home directory is requested."""
+    if not home:
+        return None
+    resolved = os.path.abspath(os.path.expanduser(home))
+    os.makedirs(resolved, exist_ok=True)
+    env = os.environ.copy()
+    env["HOME"] = resolved
+    if os.name == "nt":
+        env["USERPROFILE"] = resolved
+    else:
+        env["DBUS_SESSION_BUS_ADDRESS"] = ""
+    return env
+
+
 def find_agy_binary() -> str:
     binary = shutil.which("agy")
     if not binary:
@@ -228,6 +243,7 @@ async def run_agy_stream(
     add_dirs: Optional[List[str]] = None,
     effort: Optional[str] = None,
     agy_path: Optional[str] = None,
+    home: Optional[str] = None,
 ) -> AsyncGenerator[Event, None]:
     """Execute agy in headless mode with stream-json output and yield typed Event objects."""
     executable = agy_path or find_agy_binary()
@@ -282,6 +298,9 @@ async def run_agy_stream(
         }
         if os.name == "posix":
             spawn_kwargs["start_new_session"] = True
+        proc_env = build_agy_env(home)
+        if proc_env is not None:
+            spawn_kwargs["env"] = proc_env
         proc = await asyncio.create_subprocess_exec(*cmd, **spawn_kwargs)
     except FileNotFoundError as exc:
         raise BinaryNotFoundError(f"Could not execute agy binary at '{executable}'.") from exc
