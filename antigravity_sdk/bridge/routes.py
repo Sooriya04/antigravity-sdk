@@ -180,13 +180,19 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     transferred_to_stream = False
     try:
         reset_epoch = get_reset_epoch()
-        prompt_to_send, active_conv_id, _, ephemeral, commit_hash = extract_prompt_and_conversation(
-            req, headers, image_dir_holder=image_dir_holder, session_key=session_key
-        )
         cfg = _session_configs.get(session_key, {})
         effective_cwd = req.cwd if req.cwd is not None else cfg.get("cwd")
         effective_effort = req.effort if req.effort is not None else cfg.get("effort")
         effective_home = req.home if req.home is not None else cfg.get("home")
+        prompt_to_send, active_conv_id, _, ephemeral, commit_hash = extract_prompt_and_conversation(
+            req,
+            headers,
+            image_dir_holder=image_dir_holder,
+            session_key=session_key,
+            effective_cwd=effective_cwd,
+            effective_effort=effective_effort,
+            effective_home=effective_home,
+        )
 
         if req.stream:
             created_ts = int(time.time())
@@ -306,7 +312,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                         await stream_gen.aclose()
 
                     if ephemeral and created_conv_id:
-                        await asyncio.to_thread(purge_conversation_artifacts, created_conv_id)
+                        await asyncio.to_thread(purge_conversation_artifacts, created_conv_id, effective_home)
                 except AntigravityError as e:
                     logger.error(
                         "Antigravity error during streaming (%s, status=%d): %s",
@@ -378,7 +384,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
 
         if not resp.text:
             if resp.conversation_id and ephemeral:
-                await asyncio.to_thread(purge_conversation_artifacts, resp.conversation_id)
+                await asyncio.to_thread(purge_conversation_artifacts, resp.conversation_id, effective_home)
             logger.warning("Empty non-streaming response from agy for session %s (model=%s)", session_key, model)
             raise EmptyResponseError("Empty response from agy", conversation_id=resp.conversation_id or None)
 
@@ -397,7 +403,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
             session_lock.release()
 
     if resp.conversation_id and ephemeral:
-        await asyncio.to_thread(purge_conversation_artifacts, resp.conversation_id)
+        await asyncio.to_thread(purge_conversation_artifacts, resp.conversation_id, effective_home)
 
     return ChatCompletionResponse(
         id=chat_id,

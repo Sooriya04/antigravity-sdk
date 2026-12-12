@@ -318,9 +318,13 @@ async def run_agy_stream(
     try:
         if proc.stdin is not None:
             payload = json.dumps({"event": "user", "message": {"role": "user", "content": prompt}}) + "\n"
-            proc.stdin.write(payload.encode("utf-8"))
-            await proc.stdin.drain()
-            proc.stdin.close()
+            try:
+                proc.stdin.write(payload.encode("utf-8"))
+                await proc.stdin.drain()
+                proc.stdin.close()
+            except (BrokenPipeError, ConnectionResetError):
+                if not isinstance(proc.stdout, asyncio.StreamReader):
+                    raise
 
         stderr_task = asyncio.create_task(_read_stderr_bounded(proc.stderr)) if proc.stderr is not None else None
         assert proc.stdout is not None

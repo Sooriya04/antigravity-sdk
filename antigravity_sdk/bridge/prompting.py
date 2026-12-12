@@ -202,17 +202,23 @@ def extract_prompt_and_conversation(
     headers: Dict[str, str],
     image_dir_holder: Optional[List[str]] = None,
     session_key: Optional[str] = None,
+    effective_cwd: Optional[str] = None,
+    effective_effort: Optional[str] = None,
+    effective_home: Optional[str] = None,
 ) -> tuple[str, Optional[str], str, bool, str]:
     """Build the agy prompt and resolve/rotate session state.
 
     Note: When resuming an existing agy conversation (`target_conv_id` is set),
     only `req.messages[-1]` is forwarded; edits or truncations to earlier history
-    are not replayed unless the system prompt, model, or cwd changes.
+    are not replayed unless the system prompt, model, cwd, effort, or home changes.
     """
     resolved_key = session_key or resolve_session_key(req, headers)
     ephemeral = is_ephemeral_request(req)
     sys_hash = _compute_system_hash(req)
-    context_hash = f"{sys_hash}|{clean_model_name(req.model)}|{req.cwd or ''}"
+    cwd_val = req.cwd if req.cwd is not None else (effective_cwd or "")
+    effort_val = req.effort if req.effort is not None else (effective_effort or "")
+    home_val = req.home if req.home is not None else (effective_home or "")
+    context_hash = f"{sys_hash}|{clean_model_name(req.model)}|{cwd_val}|{effort_val}|{home_val}"
 
     if ephemeral:
         target_conv_id = None
@@ -234,7 +240,7 @@ def extract_prompt_and_conversation(
                 else extract_content_text(last_msg.content)
             )
         else:
-            if not ephemeral and sys_hash:
+            if not ephemeral:
                 pending_sys_hash = context_hash
             if len(req.messages) == 1:
                 prompt = (

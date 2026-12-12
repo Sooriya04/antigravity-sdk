@@ -211,3 +211,121 @@ print(json.dumps({
             assert client.home == str(acct2)
     finally:
         monkeypatch.setattr(routes, "_client", None)
+
+
+def test_purge_artifacts_respects_isolated_home_and_relative_session_file(tmp_path, monkeypatch):
+    iso_home = tmp_path / "iso_home"
+    brain_dir = iso_home / ".gemini" / "antigravity-cli" / "brain" / "cid-purge"
+    brain_dir.mkdir(parents=True)
+    (brain_dir / "note.txt").write_text("hi", encoding="utf-8")
+
+    sessions.purge_conversation_artifacts("cid-purge", home=str(iso_home))
+    assert not brain_dir.exists()
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sessions, "SESSION_FILE", "rel_sessions.json")
+    sessions.save_session_map({"s1": "c1"})
+    assert (tmp_path / "rel_sessions.json").exists()
+    assert sessions.load_session_map() == {"s1": "c1"}
+
+
+def test_cwd_inheritance_and_home_change_invalidation():
+    from antigravity_sdk.bridge.models import ChatCompletionRequest, ChatMessage
+    from antigravity_sdk.bridge.prompting import extract_prompt_and_conversation
+
+    sessions._session_map.clear()
+    sessions._system_hashes.clear()
+    sessions._session_configs.clear()
+
+    r1 = ChatCompletionRequest(
+        model="gemini-3.8-flash-high",
+        cwd="/tmp/proj",
+        home="/tmp/acct1",
+        messages=[ChatMessage(role="user", content="Turn 1")],
+    )
+    _, conv1, _, _, pending1 = extract_prompt_and_conversation(r1, {"x-session-id": "s-cwd"})
+    assert conv1 is None
+    assert pending1 != ""
+    sessions.touch_session("s-cwd", "cid-1", cwd="/tmp/proj", home="/tmp/acct1")
+    sessions._system_hashes["s-cwd"] = pending1
+
+    # Turn 2 omits cwd and home -> inherits effective values and keeps cid-1
+    r2 = ChatCompletionRequest(
+        model="gemini-3.8-flash-high",
+        messages=[ChatMessage(role="user", content="Turn 2")],
+    )
+    _, conv2, _, _, _ = extract_prompt_and_conversation(
+        r2,
+        {"x-session-id": "s-cwd"},
+        effective_cwd="/tmp/proj",
+        effective_home="/tmp/acct1",
+    )
+    assert conv2 == "cid-1"
+
+    # Turn 3 switches home -> invalidates cid-1
+    r3 = ChatCompletionRequest(
+        model="gemini-3.8-flash-high",
+        home="/tmp/acct2",
+        messages=[ChatMessage(role="user", content="Turn 3")],
+    )
+    _, conv3, _, _, _ = extract_prompt_and_conversation(
+        r3,
+        {"x-session-id": "s-cwd"},
+        effective_cwd="/tmp/proj",
+        effective_home="/tmp/acct2",
+    )
+    assert conv3 is None
+    sessions._session_map.clear()
+    sessions._system_hashes.clear()
+    sessions._session_configs.clear()
+
+
+def test_large_prompt_fast_exit_classifies_auth_instead_of_broken_pipe(tmp_path):
+    import asyncio
+    from antigravity_sdk.errors import AuthenticationError
+    from antigravity_sdk.process import run_agy_stream
+
+    script = tmp_path / "fast_exit_agy.py"
+    script.write_text(
+        "#!/usr/bin/env python3\nimport sys\nsys.stderr.write('Error: Please sign in\\n')\nsys.exit(1)\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    async def _run():
+        try:
+            async for _ in run_agy_stream("x" * 200_000, agy_path=str(script)):
+                pass
+            assert False, "Expected AuthenticationError"
+        except AuthenticationError as exc:
+            assert exc.http_status == 401
+
+    asyncio.run(_run())
+
+
+def test_async_job_sanitizes_antigravity_error(monkeypatch):
+    import asyncio
+    from antigravity_sdk.bridge import jobs
+    from antigravity_sdk.errors import AuthenticationError
+
+    jobs._jobs.clear()
+    jobs._job_finished_at.clear()
+    jobs.set_accepting_jobs(True)
+
+    class _FailClient:
+        async def chat(self, **kwargs):
+            raise AuthenticationError(
+                "raw secret /home/sooriya/token_123",
+                returncode=1,
+                stderr="raw secret /home/sooriya/token_123",
+            )
+
+    async def _run():
+        res = jobs.create_job({"prompt": "hi"}, lambda: _FailClient())
+        await asyncio.gather(*list(jobs._active_job_tasks), return_exceptions=True)
+        job = jobs.get_job(res["job_id"])
+        assert job["status"] == "failed"
+        assert "token_123" not in job["error"]
+        assert "Run 'agy' to sign in" in job["error"]
+
+    asyncio.run(_run())

@@ -53,7 +53,7 @@ def save_session_map(m: Dict[str, str]):
     """Atomically write the session map to disk."""
     temp_name: Optional[str] = None
     try:
-        dir_name = os.path.dirname(SESSION_FILE)
+        dir_name = os.path.dirname(SESSION_FILE) or "."
         os.makedirs(dir_name, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=dir_name, delete=False) as tf:
             temp_name = tf.name
@@ -172,12 +172,21 @@ def _get_session_lock(session_key: str) -> asyncio.Lock:
     return lock
 
 
-def purge_conversation_artifacts(cid: str):
+def _resolve_cli_base_dir(home: Optional[str] = None) -> str:
+    effective_home = home or os.environ.get("AGY_BRIDGE_HOME") or os.environ.get("AGY_HOME")
+    if effective_home:
+        base_home = os.path.abspath(os.path.expanduser(effective_home))
+        return os.path.join(base_home, ".gemini", "antigravity-cli")
+    return os.path.expanduser("~/.gemini/antigravity-cli")
+
+
+def purge_conversation_artifacts(cid: str, home: Optional[str] = None):
     """Purge temporary bridge conversation from agy's database and storage to keep CLI list clean."""
     if not cid:
         return
+    cli_base = _resolve_cli_base_dir(home)
     try:
-        db_path = os.path.expanduser("~/.gemini/antigravity-cli/conversation_summaries.db")
+        db_path = os.path.join(cli_base, "conversation_summaries.db")
         if os.path.exists(db_path):
             with sqlite3.connect(db_path) as conn:
                 cur = conn.cursor()
@@ -191,7 +200,7 @@ def purge_conversation_artifacts(cid: str):
         logger.debug("Failed to remove cid %s from db: %s", cid, e)
 
     try:
-        pattern = os.path.expanduser(f"~/.gemini/antigravity-cli/conversations/{cid}.db*")
+        pattern = os.path.join(cli_base, "conversations", f"{cid}.db*")
         for f in glob.glob(pattern):
             try:
                 os.remove(f)
@@ -201,7 +210,7 @@ def purge_conversation_artifacts(cid: str):
         logger.debug("Failed to remove cid %s files: %s", cid, e)
 
     try:
-        meta_path = os.path.expanduser("~/.gemini/antigravity-cli/cache/conversation_metadata.json")
+        meta_path = os.path.join(cli_base, "cache", "conversation_metadata.json")
         with _metadata_lock:
             if os.path.exists(meta_path):
                 with open(meta_path, "r") as f:
@@ -223,7 +232,7 @@ def purge_conversation_artifacts(cid: str):
     except Exception:
         pass
     try:
-        brain_dir = os.path.expanduser(f"~/.gemini/antigravity-cli/brain/{cid}")
+        brain_dir = os.path.join(cli_base, "brain", cid)
         if os.path.isdir(brain_dir):
             shutil.rmtree(brain_dir, ignore_errors=True)
     except Exception:

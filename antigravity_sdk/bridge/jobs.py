@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 from fastapi import HTTPException
 
 from ..client import AsyncAntigravity
+from ..errors import AntigravityError
 from .prompting import clean_model_name
 
 logger = logging.getLogger("antigravity.bridge.jobs")
@@ -151,7 +152,8 @@ def create_job(
             raise
         except Exception as exc:
             logger.error("Async job %s failed: %s", job_id, exc, exc_info=True)
-            _jobs[job_id].update({"status": "failed", "error": str(exc)})
+            public_err = exc.public_message if isinstance(exc, AntigravityError) else str(exc)
+            _jobs[job_id].update({"status": "failed", "error": public_err})
         finally:
             _job_finished_at[job_id] = time.time()
             prune_completed_jobs()
@@ -159,13 +161,19 @@ def create_job(
         if callback_url:
             try:
                 import urllib.request
+
+                class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+                    def redirect_request(self, req, fp, code, msg, headers, newurl):
+                        raise urllib.error.HTTPError(newurl, code, "Redirects are not allowed for job callbacks", headers, fp)
+
+                opener = urllib.request.build_opener(_NoRedirectHandler())
                 req = urllib.request.Request(
                     callback_url,
                     data=json.dumps(_jobs[job_id]).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                await asyncio.to_thread(urllib.request.urlopen, req, timeout=10)
+                await asyncio.to_thread(opener.open, req, timeout=10)
             except Exception as cb_exc:
                 logger.warning("Job %s callback failed: %s", job_id, cb_exc)
 
