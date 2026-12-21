@@ -176,8 +176,8 @@ def test_openai_client_receives_403_permission_denied_and_502_upstream_without_l
 
     async def _run():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test/v1") as hc:
-            oa = openai.AsyncOpenAI(api_key="test", http_client=hc, max_retries=0)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1/v1") as hc:
+            oa = openai.AsyncOpenAI(base_url="http://127.0.0.1/v1", api_key="test", http_client=hc, max_retries=0)
 
             with patch("antigravity_sdk.bridge.routes.get_client", return_value=AsyncAntigravity(agy_path=forbidden_agy)):
                 with pytest.raises(openai.PermissionDeniedError) as exc_403:

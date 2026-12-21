@@ -100,7 +100,7 @@ time.sleep(60)
             Request, "is_disconnected", fake_is_disconnected
         ):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
                 req_task = asyncio.create_task(
                     client.post(
                         "/v1/chat/completions",
@@ -145,7 +145,7 @@ time.sleep(60)
             Request, "is_disconnected", fake_is_disconnected
         ):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
                 req_task = asyncio.create_task(
                     client.post(
                         "/v1/chat/completions",
@@ -188,7 +188,7 @@ def test_disconnect_during_long_running_tool():
             Request, "is_disconnected", fake_is_disconnected
         ):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
                 req_task = asyncio.create_task(
                     client.post(
                         "/v1/chat/completions",
@@ -218,7 +218,7 @@ def test_active_job_registration_and_completion():
     async def _run():
         with patch("antigravity_sdk.bridge.routes.get_client", return_value=FakeClient()):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
                 res = await client.post("/v1/jobs", json={"prompt": "run task", "notify_discord": False})
                 assert res.status_code == 200
                 job_id = res.json()["job_id"]
@@ -375,7 +375,7 @@ time.sleep(60)
         with patch("antigravity_sdk.bridge.routes.get_client", return_value=real_client):
             async with lifespan(app):
                 transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
                     res = await client.post("/v1/jobs", json={"prompt": "spawn", "notify_discord": False})
                     assert res.status_code == 200
                     while not pid_file.exists():
@@ -410,7 +410,7 @@ time.sleep(60)
             Request, "is_disconnected", fake_is_disconnected
         ):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
                 async def _consume():
                     async with client.stream(
                         "POST",

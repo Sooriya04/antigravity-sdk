@@ -37,14 +37,14 @@ def _clean_bridge_state(tmp_path, monkeypatch):
 
 
 def _make_openai_client(http_client: httpx.AsyncClient, api_key: str = "test") -> openai.AsyncOpenAI:
-    return openai.AsyncOpenAI(api_key=api_key, http_client=http_client)
+    return openai.AsyncOpenAI(base_url="http://127.0.0.1/v1", api_key=api_key, http_client=http_client)
 
 
 def test_openai_client_empty_messages_and_malformed_body():
     async def _run():
         with patch("antigravity_sdk.bridge.routes.get_client", return_value=MagicMock()):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test/v1") as hc:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1/v1") as hc:
                 oa = _make_openai_client(hc)
                 with pytest.raises(openai.BadRequestError) as exc_info:
                     await oa.chat.completions.create(model="gemini-3.8-flash-high", messages=[])
@@ -69,7 +69,7 @@ def test_openai_client_invalid_and_oversized_images():
     async def _run():
         with patch("antigravity_sdk.bridge.routes.get_client", return_value=MagicMock()):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test/v1") as hc:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1/v1") as hc:
                 oa = _make_openai_client(hc)
                 with pytest.raises(openai.BadRequestError) as exc_bad:
                     await oa.chat.completions.create(
@@ -107,14 +107,15 @@ def test_openai_client_invalid_and_oversized_images():
 def test_openai_client_missing_session_and_auth_errors(monkeypatch):
     async def _run():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
             res_404 = await hc.delete("/v1/conversations/does-not-exist")
             assert res_404.status_code == 404
             assert res_404.json()["error"]["type"] == "not_found_error"
             assert res_404.json()["error"]["code"] == "not_found"
 
+        monkeypatch.delenv("AGY_BRIDGE_NO_AUTH", raising=False)
         monkeypatch.setenv("AGY_BRIDGE_API_KEY", "expected-secret")
-        async with httpx.AsyncClient(transport=transport, base_url="http://test/v1") as hc:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1/v1") as hc:
             oa = _make_openai_client(hc, api_key="wrong-secret")
             with pytest.raises(openai.AuthenticationError) as exc_auth:
                 await oa.chat.completions.create(
@@ -144,7 +145,7 @@ def test_openai_client_parses_sdk_error_statuses(exc, expected_cls, expected_sta
     async def _run():
         with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test/v1") as hc:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1/v1") as hc:
                 oa = _make_openai_client(hc)
                 with pytest.raises(expected_cls) as exc_info:
                     await oa.chat.completions.create(
@@ -172,7 +173,7 @@ def test_sse_midstream_execution_failure_and_empty_response():
             mock_client.stream_events = gen_fn
             sess_key = f"sse-err-{idx}"
             with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
-                async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+                async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
                     res = await hc.post(
                         "/v1/chat/completions",
                         headers={"x-session-id": sess_key},
@@ -222,7 +223,7 @@ def test_openai_client_streaming_success_regression():
             "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
         ):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test/v1") as hc:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1/v1") as hc:
                 oa = _make_openai_client(hc)
                 stream = await oa.chat.completions.create(
                     model="gemini-3.8-flash-high",
@@ -272,7 +273,7 @@ sys.stdout.flush()
         real_client = AsyncAntigravity(agy_path=str(script))
         with patch("antigravity_sdk.bridge.routes.get_client", return_value=real_client):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
                 models_res = await hc.get("/v1/models")
                 assert models_res.status_code == 401
                 models_err = models_res.json()["error"]

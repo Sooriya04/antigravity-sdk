@@ -60,7 +60,7 @@ def test_stream_options_include_usage_true_emits_final_usage_chunk(monkeypatch):
             "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
         ):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
                 res = await hc.post(
                     "/v1/chat/completions",
                     json={
@@ -112,8 +112,8 @@ def test_openai_client_receives_stream_usage_when_include_usage_true():
             "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
         ):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test/v1") as hc:
-                oa = openai.AsyncOpenAI(api_key="test", http_client=hc)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1/v1") as hc:
+                oa = openai.AsyncOpenAI(base_url="http://127.0.0.1/v1", api_key="test", http_client=hc)
                 stream = await oa.chat.completions.create(
                     model="gemini-3.8-flash-high",
                     messages=[{"role": "user", "content": "hi"}],
@@ -158,7 +158,7 @@ def test_no_usage_chunk_when_include_usage_absent_or_false(stream_options):
             "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
         ):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
                 res = await hc.post("/v1/chat/completions", json=body)
         payloads = _parse_sse_payloads(res.text)
         assert all("usage" not in p for p in payloads)
@@ -185,7 +185,7 @@ def test_response_uses_dedicated_response_message_schema():
             "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
         ):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
                 res = await hc.post(
                     "/v1/chat/completions",
                     json={"model": "gemini-3.8-flash-high", "messages": [{"role": "user", "content": "hi"}]},

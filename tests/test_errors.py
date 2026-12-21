@@ -292,6 +292,7 @@ def test_jobs_rejects_ssrf_callback_url(bad_url):
 
 
 def test_bearer_auth_returns_openai_401(monkeypatch):
+    monkeypatch.delenv("AGY_BRIDGE_NO_AUTH", raising=False)
     monkeypatch.setenv("AGY_BRIDGE_API_KEY", "secret-token")
     tc = TestClient(app)
     res = tc.get("/v1/conversations", headers={"Authorization": "Bearer wrong"})

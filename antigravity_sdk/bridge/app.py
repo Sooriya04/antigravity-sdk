@@ -14,6 +14,7 @@ import asyncio
 import hmac
 import logging
 import os
+import secrets
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -71,23 +72,97 @@ app = FastAPI(
 
 _cors_origins = [
     o.strip()
-    for o in os.environ.get("AGY_BRIDGE_CORS_ORIGINS", "*").split(",")
+    for o in os.environ.get("AGY_BRIDGE_CORS_ORIGINS", "").split(",")
     if o.strip()
 ]
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_cors_origins,
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+_GENERATED_API_KEY = secrets.token_urlsafe(32)
+_DEFAULT_ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "testserver"}
+
+
+def _extract_host_without_port(host_header: str) -> str:
+    h = host_header.strip().lower()
+    if h.startswith("["):
+        end = h.find("]")
+        return h[: end + 1] if end != -1 else h
+    return h.split(":", 1)[0]
+
+
+def _get_allowed_hosts() -> set[str]:
+    extra = {
+        h.strip().lower()
+        for h in os.environ.get("AGY_BRIDGE_ALLOWED_HOSTS", "").split(",")
+        if h.strip()
+    }
+    return _DEFAULT_ALLOWED_HOSTS | extra
+
+
+def _get_allowed_origins() -> list[str]:
+    return [
+        o.strip()
+        for o in os.environ.get("AGY_BRIDGE_CORS_ORIGINS", "").split(",")
+        if o.strip()
+    ]
 
 
 @app.middleware("http")
-async def optional_bearer_auth(request: Request, call_next):
-    api_key = os.environ.get("AGY_BRIDGE_API_KEY")
-    if api_key and request.method != "OPTIONS" and request.url.path not in ("/health", "/"):
+async def security_and_auth_middleware(request: Request, call_next):
+    host_header = request.headers.get("Host", "")
+    if host_header:
+        host_name = _extract_host_without_port(host_header)
+        if host_name not in _get_allowed_hosts():
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": {
+                        "message": "Invalid Host header.",
+                        "type": "permission_error",
+                        "code": "invalid_host",
+                    }
+                },
+            )
+
+    origin = request.headers.get("Origin")
+    if origin is not None:
+        allowed_origins = _get_allowed_origins()
+        if not allowed_origins or ("*" not in allowed_origins and origin not in allowed_origins):
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": {
+                        "message": "Origin not allowed.",
+                        "type": "permission_error",
+                        "code": "origin_not_allowed",
+                    }
+                },
+            )
+
+    if request.method == "POST":
+        ct = request.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if ct != "application/json":
+            return JSONResponse(
+                status_code=415,
+                content={
+                    "error": {
+                        "message": "Content-Type must be application/json.",
+                        "type": "invalid_request_error",
+                        "code": "unsupported_media_type",
+                    }
+                },
+            )
+
+    no_auth = os.environ.get("AGY_BRIDGE_NO_AUTH", "").lower() in ("1", "true", "yes")
+    if not no_auth and request.method != "OPTIONS" and request.url.path not in ("/health", "/"):
+        api_key = os.environ.get("AGY_BRIDGE_API_KEY") or _GENERATED_API_KEY
         auth = request.headers.get("Authorization", "")
         expected = f"Bearer {api_key}"
         if not hmac.compare_digest(auth.encode("utf-8"), expected.encode("utf-8")):

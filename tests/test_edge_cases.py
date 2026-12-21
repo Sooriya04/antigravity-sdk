@@ -398,12 +398,14 @@ def test_cors_options_bypasses_bearer_auth_and_lock_cleanup(monkeypatch):
     import httpx
     from antigravity_sdk.bridge.app import app
 
+    monkeypatch.delenv("AGY_BRIDGE_NO_AUTH", raising=False)
     monkeypatch.setenv("AGY_BRIDGE_API_KEY", "secret-key")
+    monkeypatch.setenv("AGY_BRIDGE_CORS_ORIGINS", "http://localhost:3000")
     sessions._session_locks.clear()
 
     async def _run():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
             opt = await hc.options(
                 "/v1/chat/completions",
                 headers={"Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST"},

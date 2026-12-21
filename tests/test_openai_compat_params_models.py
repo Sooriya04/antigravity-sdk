@@ -52,7 +52,7 @@ def test_unsupported_parameters_return_openai_400(param, value, monkeypatch):
     async def _run():
         with patch("antigravity_sdk.bridge.routes.get_client", return_value=MagicMock()):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
                 res = await hc.post(
                     "/v1/chat/completions",
                     json={
@@ -82,7 +82,7 @@ def test_openai_tool_and_sampling_params_tolerated_by_default():
             "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
         ):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
                 res = await hc.post(
                     "/v1/chat/completions",
                     json={
@@ -114,7 +114,7 @@ def test_supported_parameters_are_forwarded_and_handled(tmp_path):
             "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
         ):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
                 res = await hc.post(
                     "/v1/chat/completions",
                     json={
@@ -150,7 +150,7 @@ def test_models_endpoint_deduplicates_and_excludes_auto_expansion():
     async def _run():
         with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
                 res = await hc.get("/v1/models")
                 assert res.status_code == 200
                 body = res.json()
@@ -205,7 +205,7 @@ def test_identical_initial_prompts_without_session_id_are_isolated():
             "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
         ):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
                 for _ in range(2):
                     res = await hc.post(
                         "/v1/chat/completions",
@@ -258,8 +258,8 @@ def test_openai_async_client_end_to_end_models_chat_and_errors(monkeypatch):
             "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
         ):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test/v1") as hc:
-                oa = openai.AsyncOpenAI(api_key="test", http_client=hc)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1/v1") as hc:
+                oa = openai.AsyncOpenAI(base_url="http://127.0.0.1/v1", api_key="test", http_client=hc)
 
                 models = await oa.models.list()
                 assert [m.id for m in models.data] == ["gemini-3.8-flash-high"]

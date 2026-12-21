@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+import os
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from antigravity_sdk.bridge.app import _GENERATED_API_KEY, app
+
+
+def test_auth_on_by_default_generates_key(monkeypatch):
+    monkeypatch.delenv("AGY_BRIDGE_NO_AUTH", raising=False)
+    monkeypatch.delenv("AGY_BRIDGE_API_KEY", raising=False)
+
+    client = TestClient(app)
+    r_unauth = client.get("/v1/models")
+    assert r_unauth.status_code == 401
+    assert r_unauth.json()["error"]["code"] == "invalid_api_key"
+
+    # Health remains public
+    assert client.get("/health").status_code == 200
+
+    # Generated key works
+    mock_client = MagicMock()
+    mock_client.list_models = AsyncMock(return_value=["gemini-helium-high"])
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
+        r_ok = client.get(
+            "/v1/models",
+            headers={"Authorization": f"Bearer {_GENERATED_API_KEY}"},
+        )
+    assert r_ok.status_code == 200
+
+
+def test_cors_disabled_by_default_and_origin_rejected(monkeypatch):
+    monkeypatch.delenv("AGY_BRIDGE_CORS_ORIGINS", raising=False)
+    client = TestClient(app)
+    r = client.get("/health", headers={"Origin": "https://evil.example"})
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "origin_not_allowed"
+    assert "access-control-allow-origin" not in {k.lower() for k in r.headers}
+
+
+def test_invalid_host_rejected(monkeypatch):
+    client = TestClient(app)
+    r = client.get("/health", headers={"Host": "evil.example:18790"})
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "invalid_host"
+
+
+def test_post_requires_application_json():
+    client = TestClient(app)
+    r = client.post(
+        "/v1/chat/completions",
+        content=b'{"model":"auto","messages":[{"role":"user","content":"hi"}]}',
+        headers={"Content-Type": "text/plain"},
+    )
+    assert r.status_code == 415
+    assert r.json()["error"]["code"] == "unsupported_media_type"
+
+
+def test_server_no_auth_flag_sets_env(monkeypatch):
+    monkeypatch.delenv("AGY_BRIDGE_NO_AUTH", raising=False)
+    from antigravity_sdk.bridge import server
+
+    with patch("uvicorn.run") as mock_run:
+        server.main(host="127.0.0.1", port=18790, no_auth=True)
+    assert os.environ.get("AGY_BRIDGE_NO_AUTH") == "1"
+    mock_run.assert_called_once()

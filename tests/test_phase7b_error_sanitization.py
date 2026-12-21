@@ -54,8 +54,8 @@ def test_raw_stderr_and_paths_never_appear_in_http_error_responses(caplog):
         with caplog.at_level(logging.ERROR, logger="antigravity.bridge.app"):
             with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
                 transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(transport=transport, base_url="http://test/v1") as hc:
-                    oa = openai.AsyncOpenAI(api_key="test", http_client=hc)
+                async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1/v1") as hc:
+                    oa = openai.AsyncOpenAI(base_url="http://127.0.0.1/v1", api_key="test", http_client=hc)
                     with pytest.raises(openai.AuthenticationError) as exc_info:
                         await oa.chat.completions.create(
                             model="gemini-3.8-flash-high",
@@ -87,7 +87,7 @@ def test_raw_stderr_and_paths_never_appear_in_sse_error_responses(caplog):
         with caplog.at_level(logging.ERROR, logger="antigravity.bridge.routes"):
             with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
                 transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+                async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
                     res = await hc.post(
                         "/v1/chat/completions",
                         json={
@@ -116,7 +116,7 @@ def test_local_filesystem_paths_not_exposed_for_binary_or_config_errors():
         async def _run():
             with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
                 transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+                async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
                     res = await hc.post(
                         "/v1/chat/completions",
                         json={"model": "gemini-3.8-flash-high", "messages": [{"role": "user", "content": "hi"}]},
@@ -141,7 +141,7 @@ def test_unexpected_exception_in_sse_does_not_leak_str_e(caplog):
         with caplog.at_level(logging.ERROR, logger="antigravity.bridge.routes"):
             with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
                 transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+                async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
                     res = await hc.post(
                         "/v1/chat/completions",
                         json={
@@ -167,8 +167,8 @@ def test_catchall_500_handler_returns_safe_openai_json(caplog):
         with caplog.at_level(logging.ERROR, logger="antigravity.bridge.app"):
             with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
                 transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-                async with httpx.AsyncClient(transport=transport, base_url="http://test/v1") as hc:
-                    oa = openai.AsyncOpenAI(api_key="test", http_client=hc)
+                async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1/v1") as hc:
+                    oa = openai.AsyncOpenAI(base_url="http://127.0.0.1/v1", api_key="test", http_client=hc)
                     with pytest.raises(openai.InternalServerError) as exc_info:
                         await oa.chat.completions.create(
                             model="gemini-3.8-flash-high",
@@ -222,8 +222,8 @@ def test_streaming_and_non_streaming_success_unaffected():
             "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
         ):
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test/v1") as hc:
-                oa = openai.AsyncOpenAI(api_key="test", http_client=hc)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1/v1") as hc:
+                oa = openai.AsyncOpenAI(base_url="http://127.0.0.1/v1", api_key="test", http_client=hc)
                 r = await oa.chat.completions.create(
                     model="gemini-3.8-flash-high",
                     messages=[{"role": "user", "content": "hi"}],
@@ -255,7 +255,7 @@ def test_nonzero_agy_exit_logs_error_once_at_api_boundary(tmp_path, caplog):
 
     async def _run():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as hc:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
             with patch("antigravity_sdk.bridge.routes.get_client", return_value=AsyncAntigravity(agy_path=str(script))):
                 # Non-streaming
                 caplog.clear()
