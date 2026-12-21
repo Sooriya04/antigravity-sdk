@@ -218,8 +218,6 @@ def resolve_session_key(req: ChatCompletionRequest, headers: Dict[str, str]) -> 
         or headers.get("x-session-id")
         or headers.get("session-id")
         or req.session_id
-        or req.prompt_cache_key
-        or req.user
     )
     if explicit:
         return explicit

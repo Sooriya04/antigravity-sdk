@@ -113,3 +113,24 @@ def test_sdk_defaults_skip_permissions_false(tmp_path):
     async_client = AsyncAntigravity(agy_path="/usr/bin/true")
     assert sync_client._async_client.dangerously_skip_permissions is False
     assert async_client.dangerously_skip_permissions is False
+
+
+def test_user_and_prompt_cache_key_do_not_collide_sessions():
+    from antigravity_sdk.bridge.models import ChatCompletionRequest, ChatMessage
+    from antigravity_sdk.bridge.prompting import resolve_session_key
+
+    r1 = ChatCompletionRequest(
+        messages=[ChatMessage(role="user", content="A")],
+        user="shared-user",
+        prompt_cache_key="shared-cache",
+    )
+    r2 = ChatCompletionRequest(
+        messages=[ChatMessage(role="user", content="B")],
+        user="shared-user",
+        prompt_cache_key="shared-cache",
+    )
+    k1 = resolve_session_key(r1, {})
+    k2 = resolve_session_key(r2, {})
+    assert k1.startswith("auto_")
+    assert k2.startswith("auto_")
+    assert k1 != k2

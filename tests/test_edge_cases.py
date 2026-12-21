@@ -80,13 +80,20 @@ def test_deterministic_fallback_and_context_invalidation():
     assert k2.startswith("auto_")
     assert k1 != k2
 
-    # prompt_cache_key and session_id are honored
+    # prompt_cache_key alone is NOT a session key; session_id is honored
     r_cache = ChatCompletionRequest(
         messages=[ChatMessage(role="user", content="Hi")],
         prompt_cache_key="cache-123",
     )
     _, _, k_cache, _, _ = extract_prompt_and_conversation(r_cache, {})
-    assert k_cache == "cache-123"
+    assert k_cache.startswith("auto_")
+
+    r_sess = ChatCompletionRequest(
+        messages=[ChatMessage(role="user", content="Hi")],
+        session_id="sess-123",
+    )
+    _, _, k_sess, _, _ = extract_prompt_and_conversation(r_sess, {})
+    assert k_sess == "sess-123"
 
     # Context change (model/cwd/system) invalidates active session
     sessions._session_map["ctx_sess"] = "conv_old"
