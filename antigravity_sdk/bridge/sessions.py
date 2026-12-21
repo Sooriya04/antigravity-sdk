@@ -82,6 +82,7 @@ _session_history_hashes: Dict[str, List[str]] = {}
 _session_locks: Dict[str, asyncio.Lock] = {}
 _session_last_used: Dict[str, float] = {k: time.time() for k in _session_map}
 _session_configs: Dict[str, Dict[str, Optional[str]]] = {}
+_cid_homes: Dict[str, Optional[str]] = {}
 _reset_epoch: int = 0
 _metadata_lock = threading.Lock()
 _concurrency_semaphores: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]]" = weakref.WeakKeyDictionary()
@@ -135,6 +136,12 @@ def touch_session(
             cfg["effort"] = effort
         if home is not None:
             cfg["home"] = home
+            if cid is not None:
+                _cid_homes[cid] = home
+    elif cid is not None:
+        existing_home = _session_configs.get(session_key, {}).get("home")
+        if existing_home is not None:
+            _cid_homes[cid] = existing_home
     return prune_stale_sessions(now=now)
 
 

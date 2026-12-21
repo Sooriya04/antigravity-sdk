@@ -283,3 +283,37 @@ def test_global_concurrency_semaphore_caps_parallel_calls(monkeypatch):
 
     asyncio.run(_run())
     assert max_seen == 2
+
+
+def test_purge_passes_session_home_on_delete_and_reset(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from antigravity_sdk.bridge import sessions
+    from antigravity_sdk.types import ChatResponse
+
+    sessions._session_map.clear()
+    sessions._session_configs.clear()
+    sessions._cid_homes.clear()
+
+    custom_home = str(tmp_path / "custom-home")
+    monkeypatch.setenv("AGY_BRIDGE_ALLOW_HOME_OVERRIDE", "1")
+    monkeypatch.setenv("AGY_BRIDGE_ALLOWED_HOMES", str(tmp_path))
+
+    mock_client = MagicMock()
+    mock_client.chat = AsyncMock(return_value=ChatResponse(text="ok", conversation_id="cid-home-1"))
+
+    purged = []
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
+        "antigravity_sdk.bridge.routes.purge_conversation_artifacts",
+        side_effect=lambda cid, home=None: purged.append((cid, home)),
+    ):
+        client = TestClient(app)
+        r = client.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "home-sess"},
+            json={"model": "gemini-helium-high", "home": custom_home, "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert r.status_code == 200
+        d = client.delete("/v1/conversations/home-sess")
+        assert d.status_code == 200
+
+    assert ("cid-home-1", custom_home) in purged

@@ -46,6 +46,7 @@ from .prompting import (
     validate_request_parameters,
 )
 from .sessions import (
+    _cid_homes,
     _get_session_lock,
     _session_configs,
     _session_history_hashes,
@@ -96,6 +97,13 @@ def get_client() -> AsyncAntigravity:
     return _client
 
 
+async def _purge_cid(cid: str, home: Optional[str] = None) -> None:
+    if home is not None:
+        await asyncio.to_thread(purge_conversation_artifacts, cid, home)
+    else:
+        await asyncio.to_thread(purge_conversation_artifacts, cid)
+
+
 async def _commit_session_turn(
     session_key: str,
     cid: Optional[str],
@@ -105,13 +113,14 @@ async def _commit_session_turn(
     reset_epoch: int,
     ephemeral: bool,
     history_hashes: Optional[List[str]] = None,
+    effective_home: Optional[str] = None,
 ) -> bool:
     """Persist session updates if no global reset occurred; return False if invalidated by reset."""
     if ephemeral:
         return True
     if get_reset_epoch() != reset_epoch:
         if cid:
-            await asyncio.to_thread(purge_conversation_artifacts, cid)
+            await _purge_cid(cid, effective_home)
         return False
     evicted = touch_session(
         session_key,
@@ -123,7 +132,7 @@ async def _commit_session_turn(
     if cid is not None:
         await save_session_map_async(_session_map)
     for old_cid in evicted:
-        await asyncio.to_thread(purge_conversation_artifacts, old_cid)
+        await _purge_cid(old_cid, _cid_homes.pop(old_cid, None))
     if commit_hash:
         _system_hashes[session_key] = commit_hash
     if history_hashes is not None:
@@ -303,6 +312,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                         reset_epoch=reset_epoch,
                                         ephemeral=ephemeral,
                                         history_hashes=turn_history_hashes,
+                                        effective_home=effective_home,
                                     )
                                     yield format_sse_chunk(
                                         chunk_id=chat_id,
@@ -422,6 +432,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                 reset_epoch=reset_epoch,
                 ephemeral=ephemeral,
                 history_hashes=turn_history_hashes,
+                effective_home=effective_home,
             )
     finally:
         if not transferred_to_stream:
@@ -461,16 +472,19 @@ async def reset_conversations():
     """Clear all mapped sessions so new requests start a fresh persistent thread."""
     async with _session_lock:
         bump_reset_epoch()
-        old_cids = list(_session_map.values())
+        old_items = [
+            (cid, _session_configs.get(k, {}).get("home") or _cid_homes.pop(cid, None))
+            for k, cid in _session_map.items()
+        ]
         _session_map.clear()
         _system_hashes.clear()
         _session_history_hashes.clear()
         _session_last_used.clear()
         _session_configs.clear()
         await asyncio.to_thread(save_session_map, dict(_session_map))
-    for cid in old_cids:
-        await asyncio.to_thread(purge_conversation_artifacts, cid)
-    return {"status": "reset", "cleared": len(old_cids)}
+    for cid, home in old_items:
+        await _purge_cid(cid, home)
+    return {"status": "reset", "cleared": len(old_items)}
 
 
 @router.delete("/v1/conversations/{session_key}")
@@ -483,13 +497,14 @@ async def delete_conversation(session_key: str):
                 _system_hashes.pop(session_key, None)
                 _session_history_hashes.pop(session_key, None)
                 _session_last_used.pop(session_key, None)
-                _session_configs.pop(session_key, None)
+                cfg = _session_configs.pop(session_key, None) or {}
+                home = cfg.get("home") or (_cid_homes.pop(cid, None) if cid else None)
                 if cid is None:
                     raise HTTPException(status_code=404, detail=f"Session '{session_key}' not found")
                 await asyncio.to_thread(save_session_map, dict(_session_map))
     finally:
         cleanup_session_lock(session_key)
-    await asyncio.to_thread(purge_conversation_artifacts, cid)
+    await _purge_cid(cid, home)
     return {"status": "deleted", "session_key": session_key, "conversation_id": cid}
 
 
