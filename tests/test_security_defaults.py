@@ -104,3 +104,12 @@ def test_http_cwd_outside_allowlist_rejected(monkeypatch, tmp_path):
         json={"model": "auto", "cwd": str(outside), "messages": [{"role": "user", "content": "hi"}]},
     )
     assert r.status_code == 403
+
+
+def test_sdk_defaults_skip_permissions_false(tmp_path):
+    from antigravity_sdk import Antigravity, AsyncAntigravity
+
+    sync_client = Antigravity(agy_path="/usr/bin/true")
+    async_client = AsyncAntigravity(agy_path="/usr/bin/true")
+    assert sync_client._async_client.dangerously_skip_permissions is False
+    assert async_client.dangerously_skip_permissions is False

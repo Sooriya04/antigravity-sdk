@@ -51,7 +51,7 @@ class AsyncAntigravity:
         default_model: Optional[str] = None,
         default_cwd: Optional[str] = None,
         agy_path: Optional[str] = None,
-        dangerously_skip_permissions: bool = True,
+        dangerously_skip_permissions: bool = False,
         home: Optional[str] = None,
     ):
         self.default_model = default_model
@@ -278,7 +278,7 @@ class Antigravity:
         default_model: Optional[str] = None,
         default_cwd: Optional[str] = None,
         agy_path: Optional[str] = None,
-        dangerously_skip_permissions: bool = True,
+        dangerously_skip_permissions: bool = False,
         home: Optional[str] = None,
     ):
         self._async_client = AsyncAntigravity(

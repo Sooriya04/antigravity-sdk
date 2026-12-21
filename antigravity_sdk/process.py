@@ -239,7 +239,7 @@ async def run_agy_stream(
     conversation_id: Optional[str] = None,
     model: Optional[str] = None,
     cwd: Optional[str] = None,
-    dangerously_skip_permissions: bool = True,
+    dangerously_skip_permissions: bool = False,
     add_dirs: Optional[List[str]] = None,
     effort: Optional[str] = None,
     agy_path: Optional[str] = None,

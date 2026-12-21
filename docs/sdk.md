@@ -23,7 +23,7 @@ client = Antigravity(
     default_model=None,              # Default model ID (e.g. "gemini-3.8-flash-high")
     default_cwd=None,                # Default working directory (defaults to os.getcwd())
     agy_path=None,                   # Explicit path to `agy` binary (auto-detected if None)
-    dangerously_skip_permissions=True,
+    dangerously_skip_permissions=False, # Breaking change: opt-in required to pass --dangerously-skip-permissions
     home=None,                       # Optional isolated HOME dir (falls back to AGY_HOME env var)
 )
 ```
