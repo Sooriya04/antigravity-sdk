@@ -78,8 +78,8 @@ def prune_completed_jobs(now: Optional[float] = None) -> int:
     return removed
 
 
-def _validate_callback_url(url: str) -> str:
-    """Reject non-HTTP(S) schemes and loopback/private/link-local targets (SSRF guard)."""
+def _resolve_and_validate_callback(url: str) -> str:
+    """Validate callback URL and return the first safe resolved IP (SSRF guard)."""
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise HTTPException(status_code=400, detail="callback_url must be a valid http(s) URL")
@@ -90,6 +90,7 @@ def _validate_callback_url(url: str) -> str:
         infos = socket.getaddrinfo(host, None)
     except OSError as exc:
         raise HTTPException(status_code=400, detail=f"callback_url host resolution failed: {exc}") from exc
+    first_safe_ip: Optional[str] = None
     for _, _, _, _, sockaddr in infos:
         ip = ipaddress.ip_address(sockaddr[0])
         if (
@@ -101,7 +102,60 @@ def _validate_callback_url(url: str) -> str:
             or ip.is_unspecified
         ):
             raise HTTPException(status_code=400, detail="callback_url target IP is not allowed")
+        if first_safe_ip is None:
+            first_safe_ip = str(ip)
+    if first_safe_ip is None:
+        raise HTTPException(status_code=400, detail="callback_url host resolved to no usable IP")
+    return first_safe_ip
+
+
+def _validate_callback_url(url: str) -> str:
+    """Reject non-HTTP(S) schemes and loopback/private/link-local targets (SSRF guard)."""
+    _resolve_and_validate_callback(url)
     return url
+
+
+def _post_callback_pinned(url: str, payload: bytes) -> None:
+    """POST job result to the re-validated pinned IP without following redirects."""
+    import http.client
+    import ssl
+
+    pinned_ip = _resolve_and_validate_callback(url)
+    parsed = urlparse(url)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+
+    if parsed.scheme == "https":
+        class _PinnedHTTPS(http.client.HTTPSConnection):
+            def connect(self):
+                raw_sock = socket.create_connection((pinned_ip, self.port), self.timeout, self.source_address)
+                ctx = ssl.create_default_context()
+                self.sock = ctx.wrap_socket(raw_sock, server_hostname=parsed.hostname)
+
+        conn: http.client.HTTPConnection = _PinnedHTTPS(parsed.hostname or pinned_ip, port=port, timeout=10)
+    else:
+        conn = http.client.HTTPConnection(pinned_ip, port=port, timeout=10)
+
+    try:
+        conn.request(
+            "POST",
+            path,
+            body=payload,
+            headers={
+                "Host": parsed.netloc,
+                "Content-Type": "application/json",
+            },
+        )
+        resp = conn.getresponse()
+        resp.read()
+        if 300 <= resp.status < 400:
+            raise ValueError(f"Redirects are not allowed for job callbacks (HTTP {resp.status})")
+        if resp.status >= 400:
+            raise ValueError(f"Job callback returned HTTP {resp.status}")
+    finally:
+        conn.close()
 
 
 def create_job(
@@ -173,20 +227,11 @@ def create_job(
 
         if callback_url:
             try:
-                import urllib.request
-
-                class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-                    def redirect_request(self, req, fp, code, msg, headers, newurl):
-                        raise urllib.error.HTTPError(newurl, code, "Redirects are not allowed for job callbacks", headers, fp)
-
-                opener = urllib.request.build_opener(_NoRedirectHandler())
-                req = urllib.request.Request(
+                await asyncio.to_thread(
+                    _post_callback_pinned,
                     callback_url,
-                    data=json.dumps(_jobs[job_id]).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
+                    json.dumps(_jobs[job_id]).encode("utf-8"),
                 )
-                await asyncio.to_thread(opener.open, req, timeout=10)
             except Exception as cb_exc:
                 logger.warning("Job %s callback failed: %s", job_id, cb_exc)
 

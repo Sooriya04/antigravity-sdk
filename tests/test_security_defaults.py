@@ -327,3 +327,20 @@ def test_default_model_ids_match_live_agy_models():
     req = ChatCompletionRequest(messages=[{"role": "user", "content": "hi"}])
     assert req.model in _DEFAULT_MODELS
     assert clean_model_name("auto") in _DEFAULT_MODELS
+
+
+def test_callback_url_blocks_dns_rebinding():
+    import socket
+    from unittest.mock import patch
+    from fastapi import HTTPException
+    from antigravity_sdk.bridge.jobs import _post_callback_pinned, _validate_callback_url
+
+    # Initial validation sees public IP
+    with patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80))]):
+        assert _validate_callback_url("http://rebind.example/hook") == "http://rebind.example/hook"
+
+    # At delivery time, DNS rebinds to loopback -> must be blocked before connecting
+    with patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))]):
+        with pytest.raises(HTTPException) as exc:
+            _post_callback_pinned("http://rebind.example/hook", b"{}")
+        assert exc.value.status_code == 400
