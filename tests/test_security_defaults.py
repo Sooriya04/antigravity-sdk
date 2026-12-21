@@ -244,3 +244,42 @@ def test_edited_or_regenerated_history_rotates_and_replays():
         assert calls[-1][0] is None
         assert "User: Hello EDITED" in calls[-1][1]
         assert "User: Follow up" in calls[-1][1]
+
+
+def test_global_concurrency_semaphore_caps_parallel_calls(monkeypatch):
+    import asyncio
+    from unittest.mock import MagicMock, patch
+    import httpx
+    from antigravity_sdk.types import ChatResponse
+
+    monkeypatch.setenv("AGY_BRIDGE_MAX_CONCURRENT", "2")
+    in_flight = 0
+    max_seen = 0
+
+    async def fake_chat(**kwargs):
+        nonlocal in_flight, max_seen
+        in_flight += 1
+        max_seen = max(max_seen, in_flight)
+        await asyncio.sleep(0.05)
+        in_flight -= 1
+        return ChatResponse(text="ok", conversation_id="cid")
+
+    mock_client = MagicMock()
+    mock_client.chat = fake_chat
+
+    async def _run():
+        with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
+                await asyncio.gather(
+                    *(
+                        hc.post(
+                            "/v1/chat/completions",
+                            json={"model": "gemini-helium-high", "messages": [{"role": "user", "content": f"q{i}"}]},
+                        )
+                        for i in range(6)
+                    )
+                )
+
+    asyncio.run(_run())
+    assert max_seen == 2

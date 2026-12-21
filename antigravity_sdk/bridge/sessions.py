@@ -21,6 +21,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+import weakref
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("antigravity.bridge.sessions")
@@ -83,6 +84,22 @@ _session_last_used: Dict[str, float] = {k: time.time() for k in _session_map}
 _session_configs: Dict[str, Dict[str, Optional[str]]] = {}
 _reset_epoch: int = 0
 _metadata_lock = threading.Lock()
+_concurrency_semaphores: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]]" = weakref.WeakKeyDictionary()
+
+
+def get_concurrency_semaphore() -> asyncio.Semaphore:
+    """Return the per-event-loop global concurrency semaphore (AGY_BRIDGE_MAX_CONCURRENT, default 4)."""
+    try:
+        limit = max(1, int(os.environ.get("AGY_BRIDGE_MAX_CONCURRENT", "4")))
+    except ValueError:
+        limit = 4
+    loop = asyncio.get_running_loop()
+    entry = _concurrency_semaphores.get(loop)
+    if entry is None or entry[0] != limit:
+        sem = asyncio.Semaphore(limit)
+        _concurrency_semaphores[loop] = (limit, sem)
+        return sem
+    return entry[1]
 
 
 def get_reset_epoch() -> int:

@@ -27,6 +27,7 @@ from fastapi import HTTPException
 from ..client import AsyncAntigravity
 from ..errors import AntigravityError
 from .prompting import clean_model_name, validate_path_override
+from .sessions import get_concurrency_semaphore
 
 logger = logging.getLogger("antigravity.bridge.jobs")
 
@@ -141,13 +142,14 @@ def create_job(
     async def _run_job() -> None:
         client = client_factory()
         try:
-            resp = await client.chat(
-                prompt=prompt,
-                conversation_id=conversation_id,
-                model=model,
-                cwd=cwd,
-                effort=effort,
-            )
+            async with get_concurrency_semaphore():
+                resp = await client.chat(
+                    prompt=prompt,
+                    conversation_id=conversation_id,
+                    model=model,
+                    cwd=cwd,
+                    effort=effort,
+                )
             _jobs[job_id].update({
                 "status": "completed",
                 "conversation_id": resp.conversation_id,
