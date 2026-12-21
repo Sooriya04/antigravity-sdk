@@ -134,3 +134,46 @@ def test_user_and_prompt_cache_key_do_not_collide_sessions():
     assert k1.startswith("auto_")
     assert k2.startswith("auto_")
     assert k1 != k2
+
+
+def test_auto_sessions_never_saved_and_receive_full_history(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from antigravity_sdk.bridge import sessions
+    from antigravity_sdk.types import ChatResponse
+
+    sessions._session_map["real-sess"] = "cid-real"
+    sessions._session_last_used["real-sess"] = 1.0
+    monkeypatch.setattr(sessions, "SESSION_MAX_ENTRIES", 1)
+
+    seen_prompts = []
+
+    async def fake_chat(prompt, **kwargs):
+        seen_prompts.append(prompt)
+        return ChatResponse(text="ok", conversation_id="cid-auto-1")
+
+    mock_client = MagicMock()
+    mock_client.chat = fake_chat
+
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
+        "antigravity_sdk.bridge.routes.purge_conversation_artifacts"
+    ) as mock_purge:
+        client = TestClient(app)
+        r = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "gemini-helium-high",
+                "messages": [
+                    {"role": "system", "content": "Be brief."},
+                    {"role": "user", "content": "First"},
+                    {"role": "assistant", "content": "Reply"},
+                    {"role": "user", "content": "Second"},
+                ],
+            },
+        )
+    assert r.status_code == 200
+    assert "System: Be brief." in seen_prompts[0]
+    assert "User: First" in seen_prompts[0]
+    assert "Assistant: Reply" in seen_prompts[0]
+    assert "User: Second" in seen_prompts[0]
+    assert list(sessions._session_map.keys()) == ["real-sess"]
+    mock_purge.assert_called_once_with("cid-auto-1", None)

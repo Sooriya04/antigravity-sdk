@@ -241,7 +241,7 @@ def extract_prompt_and_conversation(
     are not replayed unless the system prompt, model, cwd, effort, or home changes.
     """
     resolved_key = session_key or resolve_session_key(req, headers)
-    ephemeral = is_ephemeral_request(req)
+    ephemeral = is_ephemeral_request(req) or resolved_key.startswith("auto_")
     sys_hash = _compute_system_hash(req)
     cwd_val = req.cwd if req.cwd is not None else (effective_cwd or "")
     effort_val = req.effort if req.effort is not None else (effective_effort or "")
