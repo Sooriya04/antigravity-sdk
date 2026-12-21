@@ -121,7 +121,7 @@ def create_job(
         callback_url = _validate_callback_url(str(callback_url))
 
     job_id = f"job-{uuid.uuid4().hex[:10]}"
-    model = clean_model_name(body.get("model") or "gemini-3.8-flash-low")
+    model = clean_model_name(body.get("model") or "gemini-4-hydrogen-low")
     cwd = validate_path_override(
         body.get("cwd"),
         allow_env="AGY_BRIDGE_ALLOW_CWD_OVERRIDE",

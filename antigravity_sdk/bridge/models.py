@@ -32,7 +32,7 @@ class StreamOptions(BaseModel):
 
 
 class ChatCompletionRequest(BaseModel):
-    model: str = "gemini-3.8-flash-high"
+    model: str = "gemini-4-hydrogen-high"
     messages: List[ChatMessage]
     stream: bool = False
     stream_options: Optional[StreamOptions] = None

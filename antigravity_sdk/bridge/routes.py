@@ -141,12 +141,12 @@ async def _commit_session_turn(
 
 
 _DEFAULT_MODELS = [
-    "gemini-3.8-flash-high",
-    "gemini-3.8-flash-medium",
-    "gemini-3.8-flash-low",
-    "claude-sonnet-4-6",
-    "claude-opus-4-6-thinking",
-    "gpt-oss-120b-medium",
+    "gemini-helium-high",
+    "gemini-helium-medium",
+    "gemini-helium-low",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-low",
 ]
 
 

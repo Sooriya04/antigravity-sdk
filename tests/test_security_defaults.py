@@ -317,3 +317,13 @@ def test_purge_passes_session_home_on_delete_and_reset(monkeypatch, tmp_path):
         assert d.status_code == 200
 
     assert ("cid-home-1", custom_home) in purged
+
+
+def test_default_model_ids_match_live_agy_models():
+    from antigravity_sdk.bridge.models import ChatCompletionRequest
+    from antigravity_sdk.bridge.prompting import clean_model_name
+    from antigravity_sdk.bridge.routes import _DEFAULT_MODELS
+
+    req = ChatCompletionRequest(messages=[{"role": "user", "content": "hi"}])
+    assert req.model in _DEFAULT_MODELS
+    assert clean_model_name("auto") in _DEFAULT_MODELS
