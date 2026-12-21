@@ -25,7 +25,7 @@ from fastapi import HTTPException
 
 from ..errors import UnsupportedParameterError
 from .models import ChatCompletionRequest
-from .sessions import _session_map, _system_hashes
+from .sessions import _session_history_hashes, _session_map, _system_hashes
 
 _KNOWN_MODEL_PREFIXES = ("antigravity-bridge/", "antigravity/", "ag/")
 _MODEL_ALIASES = {
@@ -208,6 +208,15 @@ def _compute_system_hash(req: ChatCompletionRequest) -> str:
     return hashlib.sha256(sys_text.encode("utf-8")).hexdigest() if sys_text else ""
 
 
+def _compute_message_hashes(req: ChatCompletionRequest) -> List[str]:
+    return [
+        hashlib.sha256(
+            f"{m.role.lower()}:{extract_content_text(m.content)}".encode("utf-8")
+        ).hexdigest()
+        for m in req.messages
+    ]
+
+
 def resolve_session_key(req: ChatCompletionRequest, headers: Dict[str, str]) -> str:
     """Resolve explicit session affinity or generate an isolated per-request key."""
     if not req.messages:
@@ -253,9 +262,24 @@ def extract_prompt_and_conversation(
     else:
         target_conv_id = _session_map.get(resolved_key)
         prev_hash = _system_hashes.get(resolved_key)
-        if target_conv_id and prev_hash and prev_hash != context_hash:
+        prev_history = _session_history_hashes.get(resolved_key)
+        current_history = _compute_message_hashes(req)
+        history_diverged = False
+        if prev_history:
+            if len(current_history) > 1:
+                if (
+                    len(current_history) <= len(prev_history)
+                    or current_history[: len(prev_history)] != prev_history
+                ):
+                    history_diverged = True
+            elif len(current_history) == 1 and len(prev_history) == 1:
+                if current_history[0] == prev_history[0]:
+                    history_diverged = True
+
+        if target_conv_id and ((prev_hash and prev_hash != context_hash) or history_diverged):
             _session_map.pop(resolved_key, None)
             _system_hashes.pop(resolved_key, None)
+            _session_history_hashes.pop(resolved_key, None)
             target_conv_id = None
 
     pending_sys_hash = ""

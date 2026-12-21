@@ -34,6 +34,7 @@ from .models import (
     UsageInfo,
 )
 from .prompting import (
+    _compute_message_hashes,
     clean_model_name,
     cleanup_image_dir,
     extract_content_text,
@@ -47,6 +48,7 @@ from .prompting import (
 from .sessions import (
     _get_session_lock,
     _session_configs,
+    _session_history_hashes,
     _session_last_used,
     _session_lock,
     _session_map,
@@ -101,6 +103,7 @@ async def _commit_session_turn(
     commit_hash: str,
     reset_epoch: int,
     ephemeral: bool,
+    history_hashes: Optional[List[str]] = None,
 ) -> bool:
     """Persist session updates if no global reset occurred; return False if invalidated by reset."""
     if ephemeral:
@@ -122,6 +125,8 @@ async def _commit_session_turn(
         await asyncio.to_thread(purge_conversation_artifacts, old_cid)
     if commit_hash:
         _system_hashes[session_key] = commit_hash
+    if history_hashes is not None:
+        _session_history_hashes[session_key] = history_hashes
     return True
 
 
@@ -206,6 +211,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
             effective_effort=effective_effort,
             effective_home=effective_home,
         )
+        turn_history_hashes = None if ephemeral else _compute_message_hashes(req)
 
         if req.stream:
             created_ts = int(time.time())
@@ -294,6 +300,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                     commit_hash=commit_hash,
                                     reset_epoch=reset_epoch,
                                     ephemeral=ephemeral,
+                                    history_hashes=turn_history_hashes,
                                 )
                                 yield format_sse_chunk(
                                     chunk_id=chat_id,
@@ -410,6 +417,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                 commit_hash=commit_hash,
                 reset_epoch=reset_epoch,
                 ephemeral=ephemeral,
+                history_hashes=turn_history_hashes,
             )
     finally:
         if not transferred_to_stream:
@@ -452,6 +460,7 @@ async def reset_conversations():
         old_cids = list(_session_map.values())
         _session_map.clear()
         _system_hashes.clear()
+        _session_history_hashes.clear()
         _session_last_used.clear()
         _session_configs.clear()
         await asyncio.to_thread(save_session_map, dict(_session_map))
@@ -468,6 +477,7 @@ async def delete_conversation(session_key: str):
             async with _session_lock:
                 cid = _session_map.pop(session_key, None)
                 _system_hashes.pop(session_key, None)
+                _session_history_hashes.pop(session_key, None)
                 _session_last_used.pop(session_key, None)
                 _session_configs.pop(session_key, None)
                 if cid is None:

@@ -77,6 +77,7 @@ async def save_session_map_async(m: Optional[Dict[str, str]] = None):
 
 _session_map: Dict[str, str] = load_session_map()
 _system_hashes: Dict[str, str] = {}
+_session_history_hashes: Dict[str, List[str]] = {}
 _session_locks: Dict[str, asyncio.Lock] = {}
 _session_last_used: Dict[str, float] = {k: time.time() for k in _session_map}
 _session_configs: Dict[str, Dict[str, Optional[str]]] = {}
@@ -133,6 +134,7 @@ def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
         for k in expired:
             cid = _session_map.pop(k, None)
             _system_hashes.pop(k, None)
+            _session_history_hashes.pop(k, None)
             _session_last_used.pop(k, None)
             _session_configs.pop(k, None)
             cleanup_session_lock(k)
@@ -145,6 +147,7 @@ def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
         for k in ordered[:excess]:
             cid = _session_map.pop(k, None)
             _system_hashes.pop(k, None)
+            _session_history_hashes.pop(k, None)
             _session_last_used.pop(k, None)
             _session_configs.pop(k, None)
             cleanup_session_lock(k)

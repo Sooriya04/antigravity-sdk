@@ -177,3 +177,70 @@ def test_auto_sessions_never_saved_and_receive_full_history(monkeypatch):
     assert "User: Second" in seen_prompts[0]
     assert list(sessions._session_map.keys()) == ["real-sess"]
     mock_purge.assert_called_once_with("cid-auto-1", None)
+
+
+def test_edited_or_regenerated_history_rotates_and_replays():
+    from unittest.mock import MagicMock, patch
+    from antigravity_sdk.bridge import sessions
+    from antigravity_sdk.types import ChatResponse
+
+    sessions._session_map.clear()
+    sessions._system_hashes.clear()
+    sessions._session_history_hashes.clear()
+
+    calls = []
+    counter = 0
+
+    async def fake_chat(prompt, conversation_id=None, **kwargs):
+        nonlocal counter
+        counter += 1
+        calls.append((conversation_id, prompt))
+        return ChatResponse(text=f"ans-{counter}", conversation_id=f"cid-{counter}")
+
+    mock_client = MagicMock()
+    mock_client.chat = fake_chat
+
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
+        client = TestClient(app)
+        # Turn 1
+        r1 = client.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "edit-test"},
+            json={"model": "gemini-helium-high", "messages": [{"role": "user", "content": "Hello"}]},
+        )
+        assert r1.status_code == 200
+        assert calls[-1][0] is None
+
+        # Turn 2 (normal append -> resumes cid-1, sends only last msg)
+        r2 = client.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "edit-test"},
+            json={
+                "model": "gemini-helium-high",
+                "messages": [
+                    {"role": "user", "content": "Hello"},
+                    {"role": "assistant", "content": "ans-1"},
+                    {"role": "user", "content": "Follow up"},
+                ],
+            },
+        )
+        assert r2.status_code == 200
+        assert calls[-1] == ("cid-1", "Follow up")
+
+        # Turn 3 (user edited turn 1 -> must rotate to None and replay full history)
+        r3 = client.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "edit-test"},
+            json={
+                "model": "gemini-helium-high",
+                "messages": [
+                    {"role": "user", "content": "Hello EDITED"},
+                    {"role": "assistant", "content": "ans-1"},
+                    {"role": "user", "content": "Follow up"},
+                ],
+            },
+        )
+        assert r3.status_code == 200
+        assert calls[-1][0] is None
+        assert "User: Hello EDITED" in calls[-1][1]
+        assert "User: Follow up" in calls[-1][1]
