@@ -67,3 +67,40 @@ def test_server_no_auth_flag_sets_env(monkeypatch):
         server.main(host="127.0.0.1", port=18790, no_auth=True)
     assert os.environ.get("AGY_BRIDGE_NO_AUTH") == "1"
     mock_run.assert_called_once()
+
+
+def test_http_cwd_and_home_rejected_by_default(monkeypatch, tmp_path):
+    monkeypatch.delenv("AGY_BRIDGE_ALLOW_CWD_OVERRIDE", raising=False)
+    monkeypatch.delenv("AGY_BRIDGE_ALLOW_HOME_OVERRIDE", raising=False)
+    client = TestClient(app)
+
+    r_cwd = client.post(
+        "/v1/chat/completions",
+        json={"model": "auto", "cwd": str(tmp_path), "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert r_cwd.status_code == 403
+
+    r_home = client.post(
+        "/v1/chat/completions",
+        json={"model": "auto", "home": str(tmp_path), "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert r_home.status_code == 403
+
+    r_job = client.post("/v1/jobs", json={"prompt": "hi", "cwd": str(tmp_path)})
+    assert r_job.status_code == 403
+
+
+def test_http_cwd_outside_allowlist_rejected(monkeypatch, tmp_path):
+    allowed = tmp_path / "allowed"
+    outside = tmp_path / "outside"
+    allowed.mkdir()
+    outside.mkdir()
+    monkeypatch.setenv("AGY_BRIDGE_ALLOW_CWD_OVERRIDE", "1")
+    monkeypatch.setenv("AGY_BRIDGE_ALLOWED_CWDS", str(allowed))
+
+    client = TestClient(app)
+    r = client.post(
+        "/v1/chat/completions",
+        json={"model": "auto", "cwd": str(outside), "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert r.status_code == 403

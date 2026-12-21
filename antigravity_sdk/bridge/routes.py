@@ -41,6 +41,7 @@ from .prompting import (
     extract_prompt_and_conversation,
     is_ephemeral_request,
     resolve_session_key,
+    validate_path_override,
     validate_request_parameters,
 )
 from .sessions import (
@@ -168,6 +169,18 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     from fastapi.responses import StreamingResponse
 
     validate_request_parameters(req)
+    validate_path_override(
+        req.cwd,
+        allow_env="AGY_BRIDGE_ALLOW_CWD_OVERRIDE",
+        allowlist_env="AGY_BRIDGE_ALLOWED_CWDS",
+        label="cwd",
+    )
+    validate_path_override(
+        req.home,
+        allow_env="AGY_BRIDGE_ALLOW_HOME_OVERRIDE",
+        allowlist_env="AGY_BRIDGE_ALLOWED_HOMES",
+        label="home",
+    )
     client = get_client()
     model = clean_model_name(req.model)
     headers = dict(request.headers)

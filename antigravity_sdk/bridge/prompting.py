@@ -61,6 +61,36 @@ def cleanup_image_dir(image_dir_holder: Optional[List[str]]) -> None:
         image_dir_holder.clear()
 
 
+def validate_path_override(
+    value: Optional[str],
+    *,
+    allow_env: str,
+    allowlist_env: str,
+    label: str,
+) -> Optional[str]:
+    """Validate an HTTP-supplied directory override against an opt-in env var and allowlist."""
+    if value is None:
+        return None
+    if os.environ.get(allow_env, "").lower() not in ("1", "true", "yes"):
+        raise HTTPException(status_code=403, detail=f"{label} override is not allowed")
+    raw_list = [
+        p.strip()
+        for p in os.environ.get(allowlist_env, "").split(",")
+        if p.strip()
+    ]
+    if not raw_list:
+        raise HTTPException(status_code=403, detail=f"{label} override is not allowed (empty allowlist)")
+    target = os.path.realpath(os.path.expanduser(value))
+    for allowed in raw_list:
+        root = os.path.realpath(os.path.expanduser(allowed))
+        try:
+            if os.path.commonpath([root, target]) == root:
+                return value
+        except ValueError:
+            continue
+    raise HTTPException(status_code=403, detail=f"{label} override is outside allowed paths")
+
+
 def validate_request_parameters(req: ChatCompletionRequest) -> None:
     """Reject unsupported OpenAI parameters only when AGY_BRIDGE_STRICT_PARAMS is enabled.
 

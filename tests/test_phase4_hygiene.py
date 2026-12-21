@@ -183,7 +183,9 @@ def test_concurrent_metadata_purges_are_atomic_and_leave_no_temp_files(tmp_path,
     assert [p.name for p in cache_dir.iterdir()] == ["conversation_metadata.json"]
 
 
-def test_empty_response_does_not_pollute_session_state():
+def test_empty_response_does_not_pollute_session_state(monkeypatch):
+    monkeypatch.setenv("AGY_BRIDGE_ALLOW_CWD_OVERRIDE", "1")
+    monkeypatch.setenv("AGY_BRIDGE_ALLOWED_CWDS", "/tmp")
     mock_client = MagicMock()
     mock_client.chat = AsyncMock(return_value=ChatResponse(text="", conversation_id="cid-empty"))
 

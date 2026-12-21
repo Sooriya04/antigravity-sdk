@@ -78,7 +78,16 @@ def test_openai_tool_and_sampling_params_tolerated_by_default():
     mock_client.chat = fake_chat
 
     async def _run():
-        with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
+        import os
+        with patch.dict(
+            os.environ,
+            {
+                "AGY_BRIDGE_ALLOW_CWD_OVERRIDE": "1",
+                "AGY_BRIDGE_ALLOWED_CWDS": "/tmp",
+                "AGY_BRIDGE_ALLOW_HOME_OVERRIDE": "1",
+                "AGY_BRIDGE_ALLOWED_HOMES": "/tmp",
+            },
+        ), patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
             "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
         ):
             transport = httpx.ASGITransport(app=app)
@@ -110,7 +119,16 @@ def test_supported_parameters_are_forwarded_and_handled(tmp_path):
     mock_client.chat = fake_chat
 
     async def _run():
-        with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
+        import os
+        with patch.dict(
+            os.environ,
+            {
+                "AGY_BRIDGE_ALLOW_CWD_OVERRIDE": "1",
+                "AGY_BRIDGE_ALLOWED_CWDS": str(tmp_path),
+                "AGY_BRIDGE_ALLOW_HOME_OVERRIDE": "1",
+                "AGY_BRIDGE_ALLOWED_HOMES": "/tmp",
+            },
+        ), patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
             "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
         ):
             transport = httpx.ASGITransport(app=app)
@@ -201,7 +219,16 @@ def test_identical_initial_prompts_without_session_id_are_isolated():
     mock_client.chat = fake_chat
 
     async def _run():
-        with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
+        import os
+        with patch.dict(
+            os.environ,
+            {
+                "AGY_BRIDGE_ALLOW_CWD_OVERRIDE": "1",
+                "AGY_BRIDGE_ALLOWED_CWDS": "/tmp",
+                "AGY_BRIDGE_ALLOW_HOME_OVERRIDE": "1",
+                "AGY_BRIDGE_ALLOWED_HOMES": "/tmp",
+            },
+        ), patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
             "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
         ):
             transport = httpx.ASGITransport(app=app)
@@ -254,7 +281,16 @@ def test_openai_async_client_end_to_end_models_chat_and_errors(monkeypatch):
     mock_client.stream_events = fake_stream
 
     async def _run():
-        with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
+        import os
+        with patch.dict(
+            os.environ,
+            {
+                "AGY_BRIDGE_ALLOW_CWD_OVERRIDE": "1",
+                "AGY_BRIDGE_ALLOWED_CWDS": "/tmp",
+                "AGY_BRIDGE_ALLOW_HOME_OVERRIDE": "1",
+                "AGY_BRIDGE_ALLOWED_HOMES": "/tmp",
+            },
+        ), patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
             "antigravity_sdk.bridge.routes.save_session_map_async", AsyncMock()
         ):
             transport = httpx.ASGITransport(app=app)

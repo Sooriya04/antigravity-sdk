@@ -26,7 +26,7 @@ from fastapi import HTTPException
 
 from ..client import AsyncAntigravity
 from ..errors import AntigravityError
-from .prompting import clean_model_name
+from .prompting import clean_model_name, validate_path_override
 
 logger = logging.getLogger("antigravity.bridge.jobs")
 
@@ -121,7 +121,18 @@ def create_job(
 
     job_id = f"job-{uuid.uuid4().hex[:10]}"
     model = clean_model_name(body.get("model") or "gemini-3.8-flash-low")
-    cwd = body.get("cwd")
+    cwd = validate_path_override(
+        body.get("cwd"),
+        allow_env="AGY_BRIDGE_ALLOW_CWD_OVERRIDE",
+        allowlist_env="AGY_BRIDGE_ALLOWED_CWDS",
+        label="cwd",
+    )
+    validate_path_override(
+        body.get("home"),
+        allow_env="AGY_BRIDGE_ALLOW_HOME_OVERRIDE",
+        allowlist_env="AGY_BRIDGE_ALLOWED_HOMES",
+        label="home",
+    )
     effort = body.get("effort")
     conversation_id = body.get("conversation_id")
 
