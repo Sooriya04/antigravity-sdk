@@ -112,13 +112,17 @@ def validate_request_parameters(req: ChatCompletionRequest) -> None:
         )
 
 
-def clean_model_name(model_name: str) -> str:
+def clean_model_name(model_name: str, available_models: Optional[List[str]] = None) -> str:
     """Strip known bridge provider prefixes and resolve documented aliases."""
     cleaned = model_name.strip()
     for prefix in _KNOWN_MODEL_PREFIXES:
         if cleaned.startswith(prefix):
             cleaned = cleaned[len(prefix):]
             break
+    if cleaned == "auto" and available_models:
+        if "gemini-4-hydrogen-high" in available_models:
+            return "gemini-4-hydrogen-high"
+        return available_models[0]
     return _MODEL_ALIASES.get(cleaned, cleaned)
 
 

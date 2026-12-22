@@ -413,3 +413,59 @@ def test_default_session_uses_isolated_empty_temp_workdir_and_cleans_up():
         auto_dir = seen_cwds[1]
         assert auto_dir != sess_dir
         assert not os.path.exists(auto_dir)
+
+
+def test_dynamic_models_ttl_cache_and_auto_alias_updates(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from antigravity_sdk.bridge import routes
+    from antigravity_sdk.types import ChatResponse
+
+    routes._models_cache_ts = 0.0
+    routes._models_cache_list = []
+    monkeypatch.setenv("AGY_BRIDGE_MODELS_TTL", "60")
+
+    current_models = ["custom-model-v1", "custom-model-v2"]
+    seen_chat_models = []
+
+    async def fake_list_models():
+        return list(current_models)
+
+    async def fake_chat(prompt, model=None, **kwargs):
+        seen_chat_models.append(model)
+        return ChatResponse(text="ok", conversation_id="cid-m")
+
+    mock_client = MagicMock()
+    mock_client.list_models = fake_list_models
+    mock_client.chat = fake_chat
+
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
+        client = TestClient(app)
+        # First call populates cache
+        r1 = client.get("/v1/models")
+        assert r1.status_code == 200
+        assert [m["id"] for m in r1.json()["data"]] == ["custom-model-v1", "custom-model-v2"]
+
+        # auto resolves to custom-model-v1
+        c1 = client.post(
+            "/v1/chat/completions",
+            json={"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert c1.status_code == 200
+        assert seen_chat_models[-1] == "custom-model-v1"
+
+        # Change agy models output while cache is still warm -> cached list returned
+        current_models = ["custom-model-v3"]
+        r2 = client.get("/v1/models")
+        assert [m["id"] for m in r2.json()["data"]] == ["custom-model-v1", "custom-model-v2"]
+
+        # Expire TTL -> new model list and auto alias picked up
+        routes._models_cache_ts = 0.0
+        r3 = client.get("/v1/models")
+        assert [m["id"] for m in r3.json()["data"]] == ["custom-model-v3"]
+
+        c2 = client.post(
+            "/v1/chat/completions",
+            json={"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert c2.status_code == 200
+        assert seen_chat_models[-1] == "custom-model-v3"

@@ -151,16 +151,38 @@ _DEFAULT_MODELS = [
     "gemini-4-hydrogen-low",
 ]
 
+_models_cache_ts: float = 0.0
+_models_cache_list: List[str] = []
+
+
+def _get_models_ttl() -> float:
+    try:
+        return max(0.0, float(os.environ.get("AGY_BRIDGE_MODELS_TTL", "300")))
+    except ValueError:
+        return 300.0
+
 
 async def _fetch_available_models(client: AsyncAntigravity) -> List[str]:
+    global _models_cache_ts, _models_cache_list
+    ttl = _get_models_ttl()
+    now = time.monotonic()
+    if ttl > 0 and _models_cache_list and (now - _models_cache_ts) < ttl:
+        return list(_models_cache_list)
+
     try:
         raw_models = await client.list_models()
+        deduped = list(dict.fromkeys(m for m in raw_models if m))
+        if deduped:
+            _models_cache_list = deduped
+            _models_cache_ts = time.monotonic()
+            return list(deduped)
     except AuthenticationError:
+        _models_cache_list = []
+        _models_cache_ts = 0.0
         raise
     except Exception as exc:
         logger.warning("Failed to fetch models from agy, using defaults: %s", exc)
-        raw_models = list(_DEFAULT_MODELS)
-    return list(dict.fromkeys(m for m in raw_models if m))
+    return list(_DEFAULT_MODELS)
 
 
 @router.get("/v1/models", response_model=ModelListResponse)
@@ -174,7 +196,7 @@ async def list_models():
 async def get_model(model_id: str):
     """Retrieve a single supported model card or return an OpenAI-compatible 404."""
     models = await _fetch_available_models(get_client())
-    resolved = clean_model_name(model_id)
+    resolved = clean_model_name(model_id, available_models=models)
     if resolved not in models:
         raise HTTPException(status_code=404, detail=f"The model '{model_id}' does not exist")
     return ModelCard(id=resolved)
@@ -199,7 +221,12 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
         label="home",
     )
     client = get_client()
-    model = clean_model_name(req.model)
+    stripped_model = req.model.strip()
+    is_auto_model = stripped_model == "auto" or any(
+        stripped_model == f"{p}auto" for p in ("antigravity-bridge/", "antigravity/", "ag/")
+    )
+    available_models = await _fetch_available_models(client) if is_auto_model else None
+    model = clean_model_name(req.model, available_models=available_models)
     headers = dict(request.headers)
     session_key = resolve_session_key(req, headers)
     session_lock = _get_session_lock(session_key)
