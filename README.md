@@ -1,6 +1,6 @@
 # Antigravity SDK (`antigravity-sdk`)
 
-[README](README.md) | [Installation](docs/installation.md) | [SDK Docs](docs/sdk.md) | [Bridge Docs](docs/bridge.md) | [Integrations](docs/integrations.md) | [Deploy](docs/deploy.md) | [License](LICENSE) | [Terms and Conditions](TERMS.md)
+[README](README.md) | [Installation](docs/installation.md) | [SDK Docs](docs/sdk.md) | [Bridge Docs](docs/bridge.md) | [Deploy](docs/deploy.md) | [License](LICENSE) | [Terms and Conditions](TERMS.md)
 
 > [!IMPORTANT]
 > **Terms & Acceptable Use:** This SDK wraps the official, unmodified **Antigravity (`agy`) CLI**. You are responsible for complying with **Google Antigravity's Terms of Service** ([antigravity.google/terms](https://antigravity.google/terms/), enforced by Antigravity, not this project)—violating them can result in account suspension or ban. See [TERMS.md](TERMS.md) for details.
@@ -39,8 +39,15 @@ pip install "antigravity-sdk[all]"
 
 - **[Installation & Auth Guide](docs/installation.md)** — Prerequisites, `agy` login, and isolated multi-account setup.
 - **[Python SDK & CLI Reference](docs/sdk.md)** — Code examples for `chat()`, `stream()`, `stream_events()`, `Conversation`, data types, exceptions, and `agy-sdk`.
-- **[OpenAI Bridge Reference](docs/bridge.md)** — Endpoints, OpenAI client usage, session affinity, and request fields.
-- **[Integrations Guide](docs/integrations.md)** — Connecting Hermes, OpenClaw, LangChain, LiteLLM, Open WebUI, and `/v1/jobs` (plus `tool_calls` limitations).
+- **[OpenAI Bridge Reference](docs/bridge.md)** — Endpoints, session affinity, and request fields.
+- **Provider & Agent Integrations:**
+  - [Hermes](docs/integrations/hermes.md)
+  - [OpenClaw](docs/integrations/openclaw.md)
+  - [Pi Agent & Coding Harnesses](docs/integrations/pi-agent.md)
+  - [OpenAI Python SDK](docs/integrations/openai-sdk.md)
+  - [LangChain](docs/integrations/langchain.md)
+  - [LiteLLM](docs/integrations/litellm.md)
+  - [Open WebUI](docs/integrations/open-webui.md)
 - **[Container Deployment Guide](docs/deploy.md)** — Hardened Docker/Podman recipe (non-root, read-only rootfs, loopback-bound).
 
 ---
