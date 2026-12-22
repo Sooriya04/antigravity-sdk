@@ -476,3 +476,11 @@ def test_version_is_0_2_0():
 
     assert antigravity_sdk.__version__ == "0.2.0"
     assert app.version == "0.2.0"
+
+
+def test_ci_includes_macos_latest():
+    from pathlib import Path
+
+    ci_text = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "macos-latest" in ci_text
+    assert "ubuntu-latest" in ci_text

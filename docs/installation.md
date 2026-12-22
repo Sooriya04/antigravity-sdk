@@ -2,6 +2,7 @@
 
 ## 1. Prerequisites
 
+- **POSIX OS (Linux or macOS)** — Process-group isolation/cleanup (`start_new_session` / `killpg`) and fallback binary paths are **POSIX only** (Windows is not supported).
 - **Python 3.10+**
 - **Antigravity CLI (`agy`)** installed and available on your `PATH` (or in `~/.local/bin/agy`, `~/bin/agy`, `/usr/local/bin/agy`, `/usr/bin/agy`).
 

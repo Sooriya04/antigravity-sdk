@@ -33,7 +33,7 @@ pip install "antigravity-sdk[bridge]"
 pip install "antigravity-sdk[all]"
 ```
 
-*(Ensure `agy` is installed and authenticated on your machine: run `agy --version` to verify. See [Installation Guide](docs/installation.md) for source installs and authentication details.)*
+*(Ensure `agy` is installed and authenticated on your machine: run `agy --version` to verify. **Platform support:** POSIX only — Linux and macOS. See [Installation Guide](docs/installation.md) for source installs and authentication details.)*
 
 ---
 
