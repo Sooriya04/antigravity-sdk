@@ -356,8 +356,11 @@ def test_bridge_startup_logs_user_execution_warning(caplog):
     mock_client = MagicMock()
     mock_client.list_models = AsyncMock(return_value=["gemini-helium-high"])
 
+    import importlib
+    bridge_app_module = importlib.import_module("antigravity_sdk.bridge.app")
+
     async def _run():
-        with patch("antigravity_sdk.bridge.app.get_client", return_value=mock_client):
+        with patch.object(bridge_app_module, "get_client", return_value=mock_client):
             async with lifespan(app):
                 pass
 
@@ -459,7 +462,8 @@ def test_dynamic_models_ttl_cache_and_auto_alias_updates(monkeypatch):
         assert [m["id"] for m in r2.json()["data"]] == ["custom-model-v1", "custom-model-v2"]
 
         # Expire TTL -> new model list and auto alias picked up
-        routes._models_cache_ts = 0.0
+        import time
+        routes._models_cache_ts = time.monotonic() - 120.0
         r3 = client.get("/v1/models")
         assert [m["id"] for m in r3.json()["data"]] == ["custom-model-v3"]
 
