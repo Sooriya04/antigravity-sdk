@@ -1,6 +1,6 @@
 # Antigravity SDK (`antigravity-sdk`)
 
-[README](README.md) | [Installation](docs/installation.md) | [SDK Docs](docs/sdk.md) | [Bridge Docs](docs/bridge.md) | [Deploy](docs/deploy.md) | [Changelog](CHANGELOG.md) | [License](LICENSE) | [Terms and Conditions](TERMS.md)
+[README](README.md) | [Installation](docs/installation.md) | [SDK Docs](docs/sdk.md) | [Bridge Docs](docs/bridge.md) | [License](LICENSE) | [Terms and Conditions](TERMS.md)
 
 > [!IMPORTANT]
 > **Terms & Acceptable Use:** This SDK wraps the official, unmodified **Antigravity (`agy`) CLI**. You are responsible for complying with **Google Antigravity's Terms of Service** ([antigravity.google/terms](https://antigravity.google/terms/), enforced by Antigravity, not this project)—violating them can result in account suspension or ban. See [TERMS.md](TERMS.md) for details.
@@ -122,25 +122,18 @@ for event in client.stream_events("List the current directory contents."):
 Start the local bridge to expose an OpenAI-compatible REST API:
 
 ```bash
-# Start server on default port 18790 with your own API key
-AGY_BRIDGE_API_KEY="my-local-key" agy-bridge --port 18790
-
-# Or let agy-bridge generate a per-process random key (use --no-auth to disable auth for local dev):
-agy-bridge --port 18790 --no-auth
+# Start server on default port 18790
+agy-bridge --port 18790
 
 # Or via python module:
-AGY_BRIDGE_API_KEY="my-local-key" python3 -m antigravity_sdk.bridge.server --port 18790
+python3 -m antigravity_sdk.bridge.server --port 18790
 ```
-
-> [!WARNING]
-> **Auth & Execution Safety:** Authentication is **on by default** on `/v1/*` routes (`AGY_BRIDGE_API_KEY`, or a random per-process key unless `--no-auth` is passed). Anyone with this key can run `agy` commands as your OS user—see [Deploy Guide](docs/deploy.md) for container isolation.
 
 ### Supported Endpoints
 
-- `GET /v1/models` — Returns available models dynamically from `agy models` (cached with `AGY_BRIDGE_MODELS_TTL`)
-- `POST /v1/chat/completions` — Standard OpenAI completions endpoint (requires `Content-Type: application/json`; supports `stream: true` via SSE)
-- `GET /v1/conversations` / `POST /v1/conversations/reset` / `DELETE /v1/conversations/{session_key}` — Active conversation session mappings
-- `POST /v1/jobs` / `GET /v1/jobs/{job_id}` — Async background `agy` jobs
+- `GET /v1/models` — Returns available models (`gemini-3.8-flash-high`, `claude-sonnet-4-6`, `auto`, etc.)
+- `POST /v1/chat/completions` — Standard OpenAI completions endpoint (supports `stream: true` via SSE)
+- `GET /v1/conversations` — Active conversation session mappings
 - `GET /health` — Health check status
 
 ### Using with OpenAI Python Client
@@ -150,11 +143,11 @@ from openai import OpenAI
 
 client = OpenAI(
     base_url="http://127.0.0.1:18790/v1",
-    api_key="my-local-key",
+    api_key="not-needed",
 )
 
 stream = client.chat.completions.create(
-    model="antigravity/gemini-helium-high",
+    model="antigravity/gemini-3.8-flash-high",
     messages=[{"role": "user", "content": "Hello Antigravity!"}],
     stream=True,
 )
@@ -211,29 +204,12 @@ If you want `agy-bridge` (or an SDK client) to use a **separate Antigravity acco
 
 | Variable | Default | Description |
 |---|---|---|
-| `AGY_BRIDGE_API_KEY` | *(auto-generated)* | Bearer token required on `/v1/*` requests (unless `--no-auth` / `AGY_BRIDGE_NO_AUTH=1`) |
-| `AGY_BRIDGE_NO_AUTH` | `false` | Set `1`/`true` (or pass `--no-auth`) to disable Bearer auth |
-| `AGY_BRIDGE_CORS_ORIGINS` | *(disabled)* | Comma-separated allowed CORS origins (browser `Origin` rejected when unset) |
-| `AGY_BRIDGE_ALLOWED_HOSTS` | *(local hosts)* | Extra `Host` headers allowed beyond `127.0.0.1`, `localhost`, `::1`, `testserver` |
-| `AGY_BRIDGE_ALLOW_CWD_OVERRIDE` | `false` | Set `1`/`true` to allow HTTP `cwd` overrides within `AGY_BRIDGE_ALLOWED_CWDS` |
-| `AGY_BRIDGE_ALLOWED_CWDS` | *(unset)* | Comma-separated allowed root directories for HTTP `cwd` overrides |
-| `AGY_BRIDGE_ALLOW_HOME_OVERRIDE` | `false` | Set `1`/`true` to allow HTTP `home` overrides within `AGY_BRIDGE_ALLOWED_HOMES` |
-| `AGY_BRIDGE_ALLOWED_HOMES` | *(unset)* | Comma-separated allowed root directories for HTTP `home` overrides |
-| `AGY_BRIDGE_MAX_CONCURRENT` | `4` | Max concurrent `agy` subprocesses across bridge requests and jobs |
-| `AGY_BRIDGE_MODELS_TTL` | `300` | Cache TTL in seconds for `agy models` output |
 | `AGY_BRIDGE_HOME` / `AGY_HOME` | *(unset — uses OS home)* | Optional isolated home directory for `agy` credentials/config |
 | `AGY_BRIDGE_SESSION_FILE` | `~/.antigravity-sdk/bridge_sessions.json` | Path for persisting bridge session-to-conversation mappings |
 | `AGY_BRIDGE_STRICT_PARAMS` | `false` | Set to `1`/`true` to reject unsupported OpenAI params (`tools`, `temperature`, etc.) with `400` |
-| `AGY_BRIDGE_SKIP_PERMISSIONS` | `false` | Pass `--dangerously-skip-permissions` to `agy` (headless `agy` still runs tools in `cwd` when `false`) |
+| `AGY_BRIDGE_API_KEY` | *(unset)* | Optional Bearer token required on `/v1/*` requests |
+| `AGY_BRIDGE_SKIP_PERMISSIONS` | `false` | Set to `1`/`true` to pass `--dangerously-skip-permissions` to `agy` |
 | `AGY_TIMEOUT` | `300` | Per-line/command timeout in seconds for `agy` subprocesses |
-
-### Breaking Changes in `0.2.0`
-
-- **Auth on by default:** `agy-bridge` requires `Authorization: Bearer <key>` on `/v1/*` unless `--no-auth` or `AGY_BRIDGE_NO_AUTH=1` is set.
-- **CORS disabled & strict headers:** Wildcard CORS is off by default; `Host` and `Origin` are validated, and `POST` requests require `Content-Type: application/json`.
-- **HTTP `cwd`/`home` blocked by default:** Requests with `cwd` or `home` return `403` unless opted in via `AGY_BRIDGE_ALLOW_*_OVERRIDE` + allowlists; default sessions run in isolated empty temp directories.
-- **SDK `dangerously_skip_permissions=False`:** `Antigravity()` and `AsyncAntigravity()` default to `False` (note: headless `agy` still runs tools in `cwd`).
-- **Session affinity:** `user` and `prompt_cache_key` are no longer used as conversation keys; `auto_*` sessions are never persisted.
 
 ---
 

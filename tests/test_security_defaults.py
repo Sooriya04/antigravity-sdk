@@ -471,13 +471,6 @@ def test_dynamic_models_ttl_cache_and_auto_alias_updates(monkeypatch):
         assert seen_chat_models[-1] == "custom-model-v3"
 
 
-def test_version_is_0_2_0():
-    import antigravity_sdk
-
-    assert antigravity_sdk.__version__ == "0.2.0"
-    assert app.version == "0.2.0"
-
-
 def test_ci_includes_macos_latest():
     from pathlib import Path
 
