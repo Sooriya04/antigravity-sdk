@@ -11,6 +11,7 @@ Functions:
 from __future__ import annotations
 
 import asyncio
+import getpass
 import hmac
 import logging
 import os
@@ -52,6 +53,7 @@ async def _check_agy_auth_on_startup() -> None:
 async def lifespan(_app: FastAPI):
     """Manage bridge startup and bounded graceful shutdown."""
     set_accepting_jobs(True)
+    logger.warning("Anyone with this key can run commands as %s", getpass.getuser())
     await _check_agy_auth_on_startup()
     try:
         yield

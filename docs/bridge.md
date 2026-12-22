@@ -76,8 +76,8 @@ By default, unsupported OpenAI sampling/tool fields (`temperature`, `max_tokens`
 | `AGY_BRIDGE_SESSION_TTL` | `86400` | Idle session expiry in seconds |
 | `AGY_BRIDGE_MAX_SESSIONS` | `100` | Max cached sessions before LRU eviction |
 | `AGY_BRIDGE_STRICT_PARAMS` | `false` | Set `1`/`true`/`yes` to reject unsupported OpenAI params with `400` |
-| `AGY_BRIDGE_API_KEY` | *(unset)* | Optional Bearer token required on `/v1/*` routes |
-| `AGY_BRIDGE_SKIP_PERMISSIONS` | `false` | Pass `--dangerously-skip-permissions` to `agy` |
+| `AGY_BRIDGE_API_KEY` | *(auto-generated)* | Bearer token required on `/v1/*` routes (unless `--no-auth` / `AGY_BRIDGE_NO_AUTH=1`) |
+| `AGY_BRIDGE_SKIP_PERMISSIONS` | `false` | Pass `--dangerously-skip-permissions` to `agy` (**cosmetic in headless mode**: `agy` still runs tools in `cwd` even when `false`) |
 | `AGY_BRIDGE_CORS_ORIGINS` | `*` | Comma-separated allowed CORS origins |
 | `AGY_BRIDGE_JOB_TTL` | `3600` | Completed `/v1/jobs` retention in seconds |
 | `AGY_BRIDGE_MAX_JOBS` | `200` | Max completed jobs retained in memory |

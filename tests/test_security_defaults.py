@@ -344,3 +344,25 @@ def test_callback_url_blocks_dns_rebinding():
         with pytest.raises(HTTPException) as exc:
             _post_callback_pinned("http://rebind.example/hook", b"{}")
         assert exc.value.status_code == 400
+
+
+def test_bridge_startup_logs_user_execution_warning(caplog):
+    import asyncio
+    import getpass
+    import logging
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from antigravity_sdk.bridge.app import lifespan
+
+    mock_client = MagicMock()
+    mock_client.list_models = AsyncMock(return_value=["gemini-helium-high"])
+
+    async def _run():
+        with patch("antigravity_sdk.bridge.app.get_client", return_value=mock_client):
+            async with lifespan(app):
+                pass
+
+    with caplog.at_level(logging.WARNING, logger="antigravity.bridge.app"):
+        asyncio.run(_run())
+
+    expected = f"Anyone with this key can run commands as {getpass.getuser()}"
+    assert any(expected in rec.message for rec in caplog.records)

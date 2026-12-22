@@ -28,6 +28,9 @@ client = Antigravity(
 )
 ```
 
+> [!WARNING]
+> **Headless `agy` ignores `dangerously_skip_permissions=False`:** Even when `dangerously_skip_permissions=False` (and `--dangerously-skip-permissions` is omitted), headless `agy` in `stream-json` mode still executes `read_file`, `write_file`, and `run_command` in `cwd` without prompting. Do not treat `dangerously_skip_permissions=False` as a sandbox.
+
 ### `chat(...) -> ChatResponse`
 
 Run a full turn and return the aggregated response:
