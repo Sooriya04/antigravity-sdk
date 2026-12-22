@@ -5,9 +5,6 @@
 > [!IMPORTANT]
 > **Terms & Acceptable Use:** This SDK wraps the official, unmodified **Antigravity (`agy`) CLI**. You are responsible for complying with **Google Antigravity's Terms of Service** ([antigravity.google/terms](https://antigravity.google/terms/), enforced by Antigravity, not this project)—violating them can result in account suspension or ban. See [TERMS.md](TERMS.md) for details.
 
-> [!NOTE]
-> **Latency & Token Overhead:** Every turn spawns the full `agy` agent CLI, which loads its own system prompt, tool schemas, and any configured skills/MCPs (~36k prompt tokens observed even for a one-word `"PONG"` reply). Calls will be noticeably slower and use more input tokens than a raw stateless LLM API.
-
 A lightweight, powerful Python SDK and drop-in OpenAI-compatible bridge server wrapping the **Antigravity (`agy`) CLI** in headless mode.
 
 Bring the full agentic capabilities of Antigravity—including Gemini 3.8 Flash, Claude Sonnet 4.6, subagents, and filesystem/terminal tools—into any Python application, agentic workflow, or standard OpenAI client.
