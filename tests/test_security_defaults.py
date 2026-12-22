@@ -366,3 +366,50 @@ def test_bridge_startup_logs_user_execution_warning(caplog):
 
     expected = f"Anyone with this key can run commands as {getpass.getuser()}"
     assert any(expected in rec.message for rec in caplog.records)
+
+
+def test_default_session_uses_isolated_empty_temp_workdir_and_cleans_up():
+    import os
+    from unittest.mock import MagicMock, patch
+    from antigravity_sdk.bridge import sessions
+    from antigravity_sdk.types import ChatResponse
+
+    sessions._session_map.clear()
+    sessions._session_temp_cwds.clear()
+
+    seen_cwds = []
+
+    async def fake_chat(prompt, cwd=None, **kwargs):
+        seen_cwds.append(cwd)
+        assert cwd is not None and os.path.isdir(cwd)
+        assert os.listdir(cwd) == []
+        return ChatResponse(text="ok", conversation_id="cid-tmp")
+
+    mock_client = MagicMock()
+    mock_client.chat = fake_chat
+
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
+        client = TestClient(app)
+        # Persistent session: temp dir created and reused across turns, then removed on delete
+        r1 = client.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "tmp-cwd-sess"},
+            json={"model": "gemini-helium-high", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert r1.status_code == 200
+        sess_dir = seen_cwds[0]
+        assert os.path.isdir(sess_dir)
+
+        r_del = client.delete("/v1/conversations/tmp-cwd-sess")
+        assert r_del.status_code == 200
+        assert not os.path.exists(sess_dir)
+
+        # Ephemeral auto_ session: temp dir created and cleaned up immediately after turn
+        r2 = client.post(
+            "/v1/chat/completions",
+            json={"model": "gemini-helium-high", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert r2.status_code == 200
+        auto_dir = seen_cwds[1]
+        assert auto_dir != sess_dir
+        assert not os.path.exists(auto_dir)

@@ -56,7 +56,9 @@ from .sessions import (
     _system_hashes,
     bump_reset_epoch,
     cleanup_session_lock,
+    cleanup_session_workdir,
     get_concurrency_semaphore,
+    get_or_create_session_workdir,
     get_reset_epoch,
     purge_conversation_artifacts,
     save_session_map,
@@ -206,6 +208,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
 
     await session_lock.acquire()
     transferred_to_stream = False
+    created_temp_cwd = False
     try:
         reset_epoch = get_reset_epoch()
         cfg = _session_configs.get(session_key, {})
@@ -222,6 +225,9 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
             effective_home=effective_home,
         )
         turn_history_hashes = None if ephemeral else _compute_message_hashes(req)
+        if effective_cwd is None:
+            effective_cwd = get_or_create_session_workdir(session_key)
+            created_temp_cwd = ephemeral
 
         if req.stream:
             created_ts = int(time.time())
@@ -372,6 +378,8 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                         yield format_sse_done()
                 finally:
                     cleanup_image_dir(image_dir_holder)
+                    if created_temp_cwd:
+                        cleanup_session_workdir(session_key)
                     session_lock.release()
                     cleanup_session_lock(session_key)
 
@@ -437,6 +445,8 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     finally:
         if not transferred_to_stream:
             cleanup_image_dir(image_dir_holder)
+            if created_temp_cwd:
+                cleanup_session_workdir(session_key)
             session_lock.release()
             cleanup_session_lock(session_key)
 
@@ -476,11 +486,14 @@ async def reset_conversations():
             (cid, _session_configs.get(k, {}).get("home") or _cid_homes.pop(cid, None))
             for k, cid in _session_map.items()
         ]
+        old_keys = list(_session_map.keys())
         _session_map.clear()
         _system_hashes.clear()
         _session_history_hashes.clear()
         _session_last_used.clear()
         _session_configs.clear()
+        for k in old_keys:
+            cleanup_session_workdir(k)
         await asyncio.to_thread(save_session_map, dict(_session_map))
     for cid, home in old_items:
         await _purge_cid(cid, home)
@@ -503,6 +516,7 @@ async def delete_conversation(session_key: str):
                     raise HTTPException(status_code=404, detail=f"Session '{session_key}' not found")
                 await asyncio.to_thread(save_session_map, dict(_session_map))
     finally:
+        cleanup_session_workdir(session_key)
         cleanup_session_lock(session_key)
     await _purge_cid(cid, home)
     return {"status": "deleted", "session_key": session_key, "conversation_id": cid}

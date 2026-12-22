@@ -83,6 +83,24 @@ _session_locks: Dict[str, asyncio.Lock] = {}
 _session_last_used: Dict[str, float] = {k: time.time() for k in _session_map}
 _session_configs: Dict[str, Dict[str, Optional[str]]] = {}
 _cid_homes: Dict[str, Optional[str]] = {}
+_session_temp_cwds: Dict[str, str] = {}
+
+
+def get_or_create_session_workdir(session_key: str) -> str:
+    """Return a per-session empty temporary working directory, creating one if needed."""
+    existing = _session_temp_cwds.get(session_key)
+    if existing and os.path.isdir(existing):
+        return existing
+    path = tempfile.mkdtemp(prefix="agy_sess_")
+    _session_temp_cwds[session_key] = path
+    return path
+
+
+def cleanup_session_workdir(session_key: str) -> None:
+    """Remove any temporary working directory created for `session_key`."""
+    path = _session_temp_cwds.pop(session_key, None)
+    if path:
+        shutil.rmtree(path, ignore_errors=True)
 _reset_epoch: int = 0
 _metadata_lock = threading.Lock()
 _concurrency_semaphores: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]]" = weakref.WeakKeyDictionary()
@@ -161,6 +179,7 @@ def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
             _session_history_hashes.pop(k, None)
             _session_last_used.pop(k, None)
             _session_configs.pop(k, None)
+            cleanup_session_workdir(k)
             cleanup_session_lock(k)
             if cid:
                 evicted_cids.append(cid)
@@ -174,6 +193,7 @@ def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
             _session_history_hashes.pop(k, None)
             _session_last_used.pop(k, None)
             _session_configs.pop(k, None)
+            cleanup_session_workdir(k)
             cleanup_session_lock(k)
             if cid:
                 evicted_cids.append(cid)

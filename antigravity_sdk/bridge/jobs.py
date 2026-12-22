@@ -190,6 +190,12 @@ def create_job(
     )
     effort = body.get("effort")
     conversation_id = body.get("conversation_id")
+    temp_cwd = None
+    if cwd is None:
+        import tempfile
+
+        temp_cwd = tempfile.mkdtemp(prefix="agy_job_")
+        cwd = temp_cwd
 
     _jobs[job_id] = {"job_id": job_id, "status": "running", "model": model, "cwd": cwd}
 
@@ -222,6 +228,10 @@ def create_job(
             public_err = exc.public_message if isinstance(exc, AntigravityError) else str(exc)
             _jobs[job_id].update({"status": "failed", "error": public_err})
         finally:
+            if temp_cwd:
+                import shutil
+
+                shutil.rmtree(temp_cwd, ignore_errors=True)
             _job_finished_at[job_id] = time.time()
             prune_completed_jobs()
 
