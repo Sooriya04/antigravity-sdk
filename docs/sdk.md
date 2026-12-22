@@ -20,7 +20,7 @@ Both clients share the same constructor signature and methods (`AsyncAntigravity
 
 ```python
 client = Antigravity(
-    default_model=None,              # Default model ID (e.g. "gemini-3.8-flash-high")
+    default_model=None,              # Default model ID (e.g. "gemini-helium-high")
     default_cwd=None,                # Default working directory (defaults to os.getcwd())
     agy_path=None,                   # Explicit path to `agy` binary (auto-detected if None)
     dangerously_skip_permissions=False, # Breaking change: opt-in required to pass --dangerously-skip-permissions
@@ -115,7 +115,7 @@ Use `client.conversation(...)` to track `conversation_id`, `history`, `cumulativ
 ```python
 conv = client.conversation(
     conversation_id=None,            # Optional existing conversation UUID to resume
-    model="gemini-3.8-flash-high",
+    model="gemini-helium-high",
     cwd=None,
 )
 
@@ -197,7 +197,7 @@ By default, the SDK inherits your current OS environment and uses your primary `
 
 ```bash
 agy-sdk chat "Explain this codebase"
-agy-sdk chat -m gemini-3.8-flash-high -c <conv-id> --effort high --add-dir /tmp/extra --no-stream "Hello"
+agy-sdk chat -m gemini-helium-high -c <conv-id> --effort high --add-dir /tmp/extra --no-stream "Hello"
 agy-sdk models
 agy-sdk serve --host 127.0.0.1 --port 18790 --home ~/.antigravity-bridge
 ```
