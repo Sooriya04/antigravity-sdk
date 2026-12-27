@@ -542,3 +542,22 @@ def test_job_callback_survives_max_jobs_pruning(monkeypatch):
     asyncio.run(run())
     assert len(posted) == 1
     assert b'"status": "completed"' in posted[0][1]
+
+
+def test_job_unexpected_error_is_sanitized():
+    import asyncio
+    from antigravity_sdk.bridge import jobs
+
+    class BoomClient:
+        async def chat(self, **kwargs):
+            raise RuntimeError("/secret/internal/path leaked")
+
+    async def run():
+        jobs.set_accepting_jobs(True)
+        created = jobs.create_job({"prompt": "boom"}, lambda: BoomClient())
+        await asyncio.gather(*list(jobs._active_job_tasks), return_exceptions=True)
+        return jobs.get_job(created["job_id"])
+
+    job = asyncio.run(run())
+    assert job["status"] == "failed"
+    assert job["error"] == "An unexpected internal error occurred."

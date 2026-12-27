@@ -245,7 +245,7 @@ def test_failed_and_cancelled_job_states():
             created = jobs.create_job({"prompt": "fail", "notify_discord": False}, lambda: FailingClient())
             await asyncio.gather(*list(jobs._active_job_tasks))
             assert jobs.get_job(created["job_id"])["status"] == "failed"
-            assert "boom" in jobs.get_job(created["job_id"])["error"]
+            assert jobs.get_job(created["job_id"])["error"] == "An unexpected internal error occurred."
 
     asyncio.run(_run_failed())
 

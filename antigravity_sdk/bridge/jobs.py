@@ -227,7 +227,11 @@ def create_job(
             raise
         except Exception as exc:
             logger.error("Async job %s failed: %s", job_id, exc, exc_info=True)
-            public_err = exc.public_message if isinstance(exc, AntigravityError) else str(exc)
+            public_err = (
+                exc.public_message
+                if isinstance(exc, AntigravityError)
+                else "An unexpected internal error occurred."
+            )
             _jobs[job_id].update({"status": "failed", "error": public_err})
         finally:
             if callback_url:
