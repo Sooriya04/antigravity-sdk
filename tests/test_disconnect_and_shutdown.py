@@ -461,3 +461,34 @@ def test_streaming_uniterated_response_does_not_leak_session_lock():
         assert lock is None or not lock.locked()
 
     asyncio.run(_run())
+
+
+def test_ephemeral_stream_error_still_purges_artifacts():
+    from antigravity_sdk.errors import ProcessTimeoutError
+    from antigravity_sdk.types import InitEvent
+
+    purged_cids = []
+
+    class ErrorMidStreamClient:
+        async def stream_events(self, **kwargs):
+            yield InitEvent(event_type="init", conversation_id="ephem-err-cid")
+            raise ProcessTimeoutError("timed out", timeout_seconds=1.0, conversation_id="ephem-err-cid")
+
+    async def _run():
+        with patch("antigravity_sdk.bridge.routes.get_client", return_value=ErrorMidStreamClient()), patch(
+            "antigravity_sdk.bridge.routes.purge_conversation_artifacts",
+            side_effect=lambda cid, home=None: purged_cids.append(cid),
+        ):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+                async with client.stream(
+                    "POST",
+                    "/v1/chat/completions",
+                    json={"model": "gemini-4-hydrogen-high", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                ) as resp:
+                    assert resp.status_code == 200
+                    async for _line in resp.aiter_lines():
+                        pass
+
+    asyncio.run(_run())
+    assert purged_cids == ["ephem-err-cid"]

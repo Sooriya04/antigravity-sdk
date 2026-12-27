@@ -245,6 +245,8 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
             terminal_sent = False
             lock_acquired = False
             created_temp_cwd = False
+            ephemeral = False
+            effective_home: Optional[str] = None
             try:
                 await session_lock.acquire()
                 lock_acquired = True
@@ -377,9 +379,6 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                         with suppress(asyncio.CancelledError):
                             await disconnect_task
                         await stream_gen.aclose()
-
-                if ephemeral and created_conv_id:
-                    await asyncio.to_thread(purge_conversation_artifacts, created_conv_id, effective_home)
             except AntigravityError as e:
                 logger.error(
                     "Antigravity error during streaming (%s, status=%d): %s",
@@ -406,12 +405,15 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     )
                     yield format_sse_done()
             finally:
-                    cleanup_image_dir(image_dir_holder)
-                    if created_temp_cwd:
-                        cleanup_session_workdir(session_key)
-                    if lock_acquired:
-                        session_lock.release()
-                    cleanup_session_lock(session_key)
+                if ephemeral and created_conv_id:
+                    with suppress(Exception):
+                        await asyncio.to_thread(purge_conversation_artifacts, created_conv_id, effective_home)
+                cleanup_image_dir(image_dir_holder)
+                if created_temp_cwd:
+                    cleanup_session_workdir(session_key)
+                if lock_acquired:
+                    session_lock.release()
+                cleanup_session_lock(session_key)
 
         return StreamingResponse(
             event_generator(),
