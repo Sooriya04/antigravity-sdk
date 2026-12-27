@@ -15,6 +15,7 @@ import logging
 import os
 import time
 import uuid
+import weakref
 from contextlib import suppress
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
@@ -213,6 +214,16 @@ _DEFAULT_MODELS = [
 
 _models_cache_ts: float = 0.0
 _models_cache_list: List[str] = []
+_models_cache_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+
+def _get_models_cache_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _models_cache_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _models_cache_locks[loop] = lock
+    return lock
 
 
 def _get_models_ttl() -> float:
@@ -229,19 +240,24 @@ async def _fetch_available_models(client: AsyncAntigravity) -> List[str]:
     if ttl > 0 and _models_cache_list and (now - _models_cache_ts) < ttl:
         return list(_models_cache_list)
 
-    try:
-        raw_models = await client.list_models()
-        deduped = list(dict.fromkeys(m for m in raw_models if m))
-        if deduped:
-            _models_cache_list = deduped
-            _models_cache_ts = time.monotonic()
-            return list(deduped)
-    except AuthenticationError:
-        _models_cache_list = []
-        _models_cache_ts = 0.0
-        raise
-    except Exception as exc:
-        logger.warning("Failed to fetch models from agy, using defaults: %s", exc)
+    async with _get_models_cache_lock():
+        now = time.monotonic()
+        if ttl > 0 and _models_cache_list and (now - _models_cache_ts) < ttl:
+            return list(_models_cache_list)
+
+        try:
+            raw_models = await client.list_models()
+            deduped = list(dict.fromkeys(m for m in raw_models if m))
+            if deduped:
+                _models_cache_list = deduped
+                _models_cache_ts = time.monotonic()
+                return list(deduped)
+        except AuthenticationError:
+            _models_cache_list = []
+            _models_cache_ts = 0.0
+            raise
+        except Exception as exc:
+            logger.warning("Failed to fetch models from agy, using defaults: %s", exc)
     return list(_DEFAULT_MODELS)
 
 

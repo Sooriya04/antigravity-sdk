@@ -561,3 +561,28 @@ def test_job_unexpected_error_is_sanitized():
     job = asyncio.run(run())
     assert job["status"] == "failed"
     assert job["error"] == "An unexpected internal error occurred."
+
+
+def test_fetch_available_models_coalesces_concurrent_cache_misses(monkeypatch):
+    import asyncio
+    from antigravity_sdk.bridge import routes
+
+    routes._models_cache_list = []
+    routes._models_cache_ts = 0.0
+    monkeypatch.setenv("AGY_BRIDGE_MODELS_TTL", "60")
+    calls = 0
+
+    class SlowModelsClient:
+        async def list_models(self):
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0.03)
+            return ["model-a", "model-b"]
+
+    async def run():
+        c = SlowModelsClient()
+        return await asyncio.gather(*(routes._fetch_available_models(c) for _ in range(5)))
+
+    results = asyncio.run(run())
+    assert calls == 1
+    assert all(r == ["model-a", "model-b"] for r in results)
