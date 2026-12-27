@@ -544,6 +544,7 @@ async def reset_conversations():
         _session_history_hashes.clear()
         _session_last_used.clear()
         _session_configs.clear()
+        _cid_homes.clear()
         for k in old_keys:
             cleanup_session_workdir(k)
         await asyncio.to_thread(save_session_map, dict(_session_map))

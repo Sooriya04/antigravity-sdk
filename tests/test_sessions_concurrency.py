@@ -343,3 +343,17 @@ def test_concurrent_purge_metadata_is_thread_safe(tmp_path, monkeypatch):
     asyncio.run(_run())
     remaining = json.loads(meta_file.read_text(encoding="utf-8"))["conversations"]
     assert remaining == {}
+
+
+def test_reset_conversations_clears_cid_homes(tmp_path):
+    from antigravity_sdk.bridge import routes, sessions
+
+    sessions.touch_session("custom-home-sess", "cid-custom-1", home=str(tmp_path))
+    assert "cid-custom-1" in sessions._cid_homes
+
+    async def _run():
+        with patch("antigravity_sdk.bridge.routes.purge_conversation_artifacts"):
+            await routes.reset_conversations()
+
+    asyncio.run(_run())
+    assert sessions._cid_homes == {}
