@@ -43,6 +43,7 @@ from .prompting import (
     is_ephemeral_request,
     resolve_session_key,
     validate_path_override,
+    validate_request_images,
     validate_request_parameters,
 )
 from .sessions import (
@@ -233,8 +234,196 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     chat_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     image_dir_holder: List[str] = []
 
+    if req.stream:
+        validate_request_images(req)
+        created_ts = int(time.time())
+        include_usage = bool(req.stream_options and req.stream_options.include_usage)
+
+        async def event_generator() -> AsyncGenerator[str, None]:
+            created_conv_id: Optional[str] = None
+            text_emitted = False
+            terminal_sent = False
+            lock_acquired = False
+            created_temp_cwd = False
+            try:
+                await session_lock.acquire()
+                lock_acquired = True
+                reset_epoch = get_reset_epoch()
+                cfg = _session_configs.get(session_key, {})
+                effective_cwd = req.cwd if req.cwd is not None else cfg.get("cwd")
+                effective_effort = req.effort if req.effort is not None else cfg.get("effort")
+                effective_home = req.home if req.home is not None else cfg.get("home")
+                prompt_to_send, active_conv_id, _, ephemeral, commit_hash = extract_prompt_and_conversation(
+                    req,
+                    headers,
+                    image_dir_holder=image_dir_holder,
+                    session_key=session_key,
+                    effective_cwd=effective_cwd,
+                    effective_effort=effective_effort,
+                    effective_home=effective_home,
+                )
+                turn_history_hashes = None if ephemeral else _compute_message_hashes(req)
+                if effective_cwd is None:
+                    effective_cwd = get_or_create_session_workdir(session_key)
+                    created_temp_cwd = ephemeral
+
+                yield format_sse_chunk(chunk_id=chat_id, model=req.model, role="assistant", created=created_ts)
+                async with get_concurrency_semaphore():
+                    stream_gen = client.stream_events(
+                        prompt=prompt_to_send,
+                        conversation_id=active_conv_id,
+                        model=model,
+                        cwd=effective_cwd,
+                        effort=effective_effort,
+                        add_dirs=image_dir_holder or None,
+                        home=effective_home,
+                    )
+                    disconnect_task = asyncio.create_task(_wait_for_disconnect(request))
+                    next_event_task: Optional[asyncio.Task[Any]] = None
+                    try:
+                        while True:
+                            next_event_task = asyncio.create_task(stream_gen.__anext__())
+                            done, _ = await asyncio.wait(
+                                {next_event_task, disconnect_task},
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            if disconnect_task in done and next_event_task not in done:
+                                next_event_task.cancel()
+                                with suppress(asyncio.CancelledError, StopAsyncIteration):
+                                    await next_event_task
+                                next_event_task = None
+                                logger.info("Client disconnected from stream for session %s, aborting", session_key)
+                                break
+                            try:
+                                event = next_event_task.result()
+                            except StopAsyncIteration:
+                                next_event_task = None
+                                break
+                            next_event_task = None
+
+                            if event.conversation_id:
+                                created_conv_id = event.conversation_id
+
+                            if isinstance(event, TextDeltaEvent):
+                                if event.text:
+                                    text_emitted = True
+                                    yield format_sse_chunk(
+                                        chunk_id=chat_id,
+                                        model=req.model,
+                                        content=event.text,
+                                        created=created_ts,
+                                    )
+                            elif isinstance(event, ToolCallEvent):
+                                yield f": agy running tool {event.tool_name}\n\n"
+                            elif isinstance(event, ToolResultEvent):
+                                yield f": agy finished tool {event.tool_name}\n\n"
+                            elif isinstance(event, ResultEvent):
+                                if event.status and event.status.upper() != "SUCCESS":
+                                    raise classify_result_error(
+                                        event.status,
+                                        response=event.response,
+                                        raw=event.raw,
+                                        conversation_id=created_conv_id,
+                                    )
+                                if not text_emitted and event.response:
+                                    text_emitted = True
+                                    yield format_sse_chunk(
+                                        chunk_id=chat_id,
+                                        model=req.model,
+                                        content=event.response,
+                                        created=created_ts,
+                                    )
+                                if not text_emitted:
+                                    raise EmptyResponseError(
+                                        "Empty response from agy",
+                                        conversation_id=created_conv_id,
+                                    )
+                                commit_cid = created_conv_id if not active_conv_id else None
+                                await _commit_session_turn(
+                                    session_key,
+                                    commit_cid,
+                                    req=req,
+                                    commit_hash=commit_hash,
+                                    reset_epoch=reset_epoch,
+                                    ephemeral=ephemeral,
+                                    history_hashes=turn_history_hashes,
+                                    effective_home=effective_home,
+                                )
+                                yield format_sse_chunk(
+                                    chunk_id=chat_id,
+                                    model=req.model,
+                                    finish_reason="stop",
+                                    created=created_ts,
+                                )
+                                if include_usage:
+                                    yield format_sse_usage_chunk(
+                                        chunk_id=chat_id,
+                                        model=req.model,
+                                        created=created_ts,
+                                        prompt_tokens=event.usage.input_tokens,
+                                        completion_tokens=event.usage.output_tokens,
+                                        total_tokens=event.usage.total_tokens,
+                                    )
+                                yield format_sse_done()
+                                terminal_sent = True
+                                break
+                    finally:
+                        if next_event_task is not None:
+                            if not next_event_task.done():
+                                next_event_task.cancel()
+                            with suppress(asyncio.CancelledError, StopAsyncIteration, Exception):
+                                await next_event_task
+                        disconnect_task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await disconnect_task
+                        await stream_gen.aclose()
+
+                if ephemeral and created_conv_id:
+                    await asyncio.to_thread(purge_conversation_artifacts, created_conv_id, effective_home)
+            except AntigravityError as e:
+                logger.error(
+                    "Antigravity error during streaming (%s, status=%d): %s",
+                    e.error_code,
+                    e.http_status,
+                    e.detail,
+                )
+                if not terminal_sent:
+                    terminal_sent = True
+                    yield format_sse_error(
+                        e.public_message,
+                        error_type=e.error_type,
+                        code=e.error_code,
+                    )
+                    yield format_sse_done()
+            except Exception as e:
+                logger.error("Unexpected error during streaming: %s", e, exc_info=True)
+                if not terminal_sent:
+                    terminal_sent = True
+                    yield format_sse_error(
+                        "An unexpected internal error occurred.",
+                        error_type="server_error",
+                        code="internal_error",
+                    )
+                    yield format_sse_done()
+            finally:
+                    cleanup_image_dir(image_dir_holder)
+                    if created_temp_cwd:
+                        cleanup_session_workdir(session_key)
+                    if lock_acquired:
+                        session_lock.release()
+                    cleanup_session_lock(session_key)
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     await session_lock.acquire()
-    transferred_to_stream = False
     created_temp_cwd = False
     try:
         reset_epoch = get_reset_epoch()
@@ -255,171 +444,6 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
         if effective_cwd is None:
             effective_cwd = get_or_create_session_workdir(session_key)
             created_temp_cwd = ephemeral
-
-        if req.stream:
-            created_ts = int(time.time())
-            include_usage = bool(req.stream_options and req.stream_options.include_usage)
-
-            async def event_generator() -> AsyncGenerator[str, None]:
-                created_conv_id: Optional[str] = None
-                text_emitted = False
-                terminal_sent = False
-                yield format_sse_chunk(chunk_id=chat_id, model=req.model, role="assistant", created=created_ts)
-                try:
-                    async with get_concurrency_semaphore():
-                        stream_gen = client.stream_events(
-                            prompt=prompt_to_send,
-                            conversation_id=active_conv_id,
-                            model=model,
-                            cwd=effective_cwd,
-                            effort=effective_effort,
-                            add_dirs=image_dir_holder or None,
-                            home=effective_home,
-                        )
-                        disconnect_task = asyncio.create_task(_wait_for_disconnect(request))
-                        next_event_task: Optional[asyncio.Task[Any]] = None
-                        try:
-                            while True:
-                                next_event_task = asyncio.create_task(stream_gen.__anext__())
-                                done, _ = await asyncio.wait(
-                                    {next_event_task, disconnect_task},
-                                    return_when=asyncio.FIRST_COMPLETED,
-                                )
-                                if disconnect_task in done and next_event_task not in done:
-                                    next_event_task.cancel()
-                                    with suppress(asyncio.CancelledError, StopAsyncIteration):
-                                        await next_event_task
-                                    next_event_task = None
-                                    logger.info("Client disconnected from stream for session %s, aborting", session_key)
-                                    break
-                                try:
-                                    event = next_event_task.result()
-                                except StopAsyncIteration:
-                                    next_event_task = None
-                                    break
-                                next_event_task = None
-
-                                if event.conversation_id:
-                                    created_conv_id = event.conversation_id
-
-                                if isinstance(event, TextDeltaEvent):
-                                    if event.text:
-                                        text_emitted = True
-                                        yield format_sse_chunk(
-                                            chunk_id=chat_id,
-                                            model=req.model,
-                                            content=event.text,
-                                            created=created_ts,
-                                        )
-                                elif isinstance(event, ToolCallEvent):
-                                    yield f": agy running tool {event.tool_name}\n\n"
-                                elif isinstance(event, ToolResultEvent):
-                                    yield f": agy finished tool {event.tool_name}\n\n"
-                                elif isinstance(event, ResultEvent):
-                                    if event.status and event.status.upper() != "SUCCESS":
-                                        raise classify_result_error(
-                                            event.status,
-                                            response=event.response,
-                                            raw=event.raw,
-                                            conversation_id=created_conv_id,
-                                        )
-                                    if not text_emitted and event.response:
-                                        text_emitted = True
-                                        yield format_sse_chunk(
-                                            chunk_id=chat_id,
-                                            model=req.model,
-                                            content=event.response,
-                                            created=created_ts,
-                                        )
-                                    if not text_emitted:
-                                        raise EmptyResponseError(
-                                            "Empty response from agy",
-                                            conversation_id=created_conv_id,
-                                        )
-                                    commit_cid = created_conv_id if not active_conv_id else None
-                                    await _commit_session_turn(
-                                        session_key,
-                                        commit_cid,
-                                        req=req,
-                                        commit_hash=commit_hash,
-                                        reset_epoch=reset_epoch,
-                                        ephemeral=ephemeral,
-                                        history_hashes=turn_history_hashes,
-                                        effective_home=effective_home,
-                                    )
-                                    yield format_sse_chunk(
-                                        chunk_id=chat_id,
-                                        model=req.model,
-                                        finish_reason="stop",
-                                        created=created_ts,
-                                    )
-                                    if include_usage:
-                                        yield format_sse_usage_chunk(
-                                            chunk_id=chat_id,
-                                            model=req.model,
-                                            created=created_ts,
-                                            prompt_tokens=event.usage.input_tokens,
-                                            completion_tokens=event.usage.output_tokens,
-                                            total_tokens=event.usage.total_tokens,
-                                        )
-                                    yield format_sse_done()
-                                    terminal_sent = True
-                                    break
-                        finally:
-                            if next_event_task is not None:
-                                if not next_event_task.done():
-                                    next_event_task.cancel()
-                                with suppress(asyncio.CancelledError, StopAsyncIteration, Exception):
-                                    await next_event_task
-                            disconnect_task.cancel()
-                            with suppress(asyncio.CancelledError):
-                                await disconnect_task
-                            await stream_gen.aclose()
-
-                    if ephemeral and created_conv_id:
-                        await asyncio.to_thread(purge_conversation_artifacts, created_conv_id, effective_home)
-                except AntigravityError as e:
-                    logger.error(
-                        "Antigravity error during streaming (%s, status=%d): %s",
-                        e.error_code,
-                        e.http_status,
-                        e.detail,
-                    )
-                    if not terminal_sent:
-                        terminal_sent = True
-                        yield format_sse_error(
-                            e.public_message,
-                            error_type=e.error_type,
-                            code=e.error_code,
-                        )
-                        yield format_sse_done()
-                except Exception as e:
-                    logger.error("Unexpected error during streaming: %s", e, exc_info=True)
-                    if not terminal_sent:
-                        terminal_sent = True
-                        yield format_sse_error(
-                            "An unexpected internal error occurred.",
-                            error_type="server_error",
-                            code="internal_error",
-                        )
-                        yield format_sse_done()
-                finally:
-                    cleanup_image_dir(image_dir_holder)
-                    if created_temp_cwd:
-                        cleanup_session_workdir(session_key)
-                    session_lock.release()
-                    cleanup_session_lock(session_key)
-
-            transferred_to_stream = True
-            return StreamingResponse(
-                event_generator(),
-                media_type="text/event-stream",
-                headers={
-                    "Cache-Control": "no-cache",
-                    "Connection": "keep-alive",
-                    "X-Accel-Buffering": "no",
-                },
-            )
 
         async def _run_chat():
             async with get_concurrency_semaphore():
@@ -470,12 +494,11 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                 effective_home=effective_home,
             )
     finally:
-        if not transferred_to_stream:
-            cleanup_image_dir(image_dir_holder)
-            if created_temp_cwd:
-                cleanup_session_workdir(session_key)
-            session_lock.release()
-            cleanup_session_lock(session_key)
+        cleanup_image_dir(image_dir_holder)
+        if created_temp_cwd:
+            cleanup_session_workdir(session_key)
+        session_lock.release()
+        cleanup_session_lock(session_key)
 
     if resp.conversation_id and ephemeral:
         await asyncio.to_thread(purge_conversation_artifacts, resp.conversation_id, effective_home)

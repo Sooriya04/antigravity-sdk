@@ -150,6 +150,32 @@ def extract_content_text(content: Any) -> str:
     return str(content) if content is not None else ""
 
 
+def _decode_data_image_url(url: str) -> Optional[tuple[str, bytes]]:
+    m = _DATA_IMAGE_RE.match(url.strip())
+    if not m:
+        return None
+    ext = "jpg" if m.group(1).lower() == "jpeg" else m.group(1).lower()
+    b64_data = m.group(2).strip()
+    if len(b64_data) * 3 // 4 > _MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Image exceeds 20 MB limit")
+    try:
+        raw = base64.b64decode(b64_data, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid base64 image data")
+    return ext, raw
+
+
+def validate_request_images(req: ChatCompletionRequest) -> None:
+    """Validate base64 image payloads in `req.messages` without writing temp files."""
+    for msg in req.messages:
+        if not isinstance(msg.content, list):
+            continue
+        for item in msg.content:
+            if isinstance(item, dict) and item.get("type") == "image_url":
+                url = (item.get("image_url") or {}).get("url", "")
+                _decode_data_image_url(url)
+
+
 def extract_content_with_images(content: Any, image_dir_holder: List[str]) -> str:
     """Extract text and decode base64 image_url blocks into a per-request temp directory."""
     if not isinstance(content, list):
@@ -160,16 +186,9 @@ def extract_content_with_images(content: Any, image_dir_holder: List[str]) -> st
         for item in content:
             if isinstance(item, dict) and item.get("type") == "image_url":
                 url = (item.get("image_url") or {}).get("url", "")
-                m = _DATA_IMAGE_RE.match(url.strip())
-                if m:
-                    ext = "jpg" if m.group(1).lower() == "jpeg" else m.group(1).lower()
-                    b64_data = m.group(2).strip()
-                    if len(b64_data) * 3 // 4 > _MAX_IMAGE_BYTES:
-                        raise HTTPException(status_code=413, detail="Image exceeds 20 MB limit")
-                    try:
-                        raw = base64.b64decode(b64_data, validate=True)
-                    except (binascii.Error, ValueError):
-                        raise HTTPException(status_code=400, detail="Invalid base64 image data")
+                decoded = _decode_data_image_url(url)
+                if decoded is not None:
+                    ext, raw = decoded
                     if not image_dir_holder:
                         image_dir_holder.append(tempfile.mkdtemp(prefix="agy_img_"))
                     img_path = os.path.join(image_dir_holder[0], f"img_{len(parts)}.{ext}")

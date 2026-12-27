@@ -434,3 +434,30 @@ time.sleep(60)
     pid = int(pid_file.read_text(encoding="utf-8"))
     assert _wait_pid_gone(pid)
     assert get_active_processes() == []
+
+
+def test_streaming_uniterated_response_does_not_leak_session_lock():
+    from starlette.requests import Request as StarletteRequest
+    from antigravity_sdk.bridge.models import ChatCompletionRequest, ChatMessage
+    from antigravity_sdk.bridge.routes import chat_completions
+    from antigravity_sdk.bridge.sessions import _session_locks
+
+    async def _run():
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "headers": [(b"x-session-id", b"uniterated-stream-sess")],
+        }
+        req_obj = StarletteRequest(scope)
+        body = ChatCompletionRequest(
+            model="gemini-4-hydrogen-high",
+            stream=True,
+            messages=[ChatMessage(role="user", content="hello")],
+        )
+        resp = await chat_completions(body, req_obj)
+        assert resp.status_code == 200
+        lock = _session_locks.get("uniterated-stream-sess")
+        assert lock is None or not lock.locked()
+
+    asyncio.run(_run())
