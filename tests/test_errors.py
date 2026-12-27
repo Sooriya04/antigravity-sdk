@@ -72,10 +72,14 @@ def test_invalid_cwd_and_timeout_env(monkeypatch, tmp_path):
     monkeypatch.setenv("AGY_TIMEOUT", "not-a-number")
     with pytest.raises(InvalidConfigurationError):
         asyncio.run(run_agy_stream("hi", agy_path="/usr/bin/agy").__anext__())
+    with pytest.raises(InvalidConfigurationError):
+        asyncio.run(AsyncAntigravity(agy_path="/usr/bin/agy").list_models())
 
     monkeypatch.setenv("AGY_TIMEOUT", "0")
     with pytest.raises(InvalidConfigurationError):
         asyncio.run(run_agy_stream("hi", agy_path="/usr/bin/agy").__anext__())
+    with pytest.raises(InvalidConfigurationError):
+        asyncio.run(AsyncAntigravity(agy_path="/usr/bin/agy").list_models())
 
 
 def test_process_start_errors():

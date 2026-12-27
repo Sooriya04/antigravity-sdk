@@ -23,6 +23,7 @@ from .errors import (
 from .process import (
     build_agy_env,
     find_agy_binary,
+    get_agy_timeout,
     get_process_group_id,
     register_active_process,
     run_agy_stream,
@@ -187,6 +188,7 @@ class AsyncAntigravity:
 
     async def list_models(self, home: Optional[str] = None) -> List[str]:
         """Fetch list of supported Antigravity models."""
+        timeout = get_agy_timeout()
         try:
             spawn_kwargs: dict[str, object] = {
                 "stdout": asyncio.subprocess.PIPE,
@@ -209,7 +211,6 @@ class AsyncAntigravity:
 
         pgid = get_process_group_id(proc)
         register_active_process(proc, pgid)
-        timeout = float(os.environ.get("AGY_TIMEOUT", "300"))
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except asyncio.TimeoutError as exc:

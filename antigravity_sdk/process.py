@@ -216,6 +216,18 @@ def build_agy_env(home: Optional[str] = None) -> Optional[Dict[str, str]]:
     return env
 
 
+def get_agy_timeout() -> float:
+    """Parse and validate AGY_TIMEOUT from the environment."""
+    raw = os.environ.get("AGY_TIMEOUT", "300")
+    try:
+        timeout = float(raw)
+    except ValueError as exc:
+        raise InvalidConfigurationError(f"Invalid AGY_TIMEOUT value: {raw}") from exc
+    if timeout <= 0:
+        raise InvalidConfigurationError("AGY_TIMEOUT must be greater than 0.")
+    return timeout
+
+
 def find_agy_binary() -> str:
     binary = shutil.which("agy")
     if not binary:
@@ -279,12 +291,7 @@ async def run_agy_stream(
             hint="Pass an existing directory to `cwd`.",
         )
 
-    try:
-        line_timeout = float(os.environ.get("AGY_TIMEOUT", "300"))
-    except ValueError as exc:
-        raise InvalidConfigurationError(f"Invalid AGY_TIMEOUT value: {os.environ.get('AGY_TIMEOUT')}") from exc
-    if line_timeout <= 0:
-        raise InvalidConfigurationError("AGY_TIMEOUT must be greater than 0.")
+    line_timeout = get_agy_timeout()
 
     logger.debug("Spawning agy: %s (cwd=%s)", " ".join(cmd), work_dir)
 
