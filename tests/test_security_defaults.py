@@ -586,3 +586,103 @@ def test_fetch_available_models_coalesces_concurrent_cache_misses(monkeypatch):
     results = asyncio.run(run())
     assert calls == 1
     assert all(r == ["model-a", "model-b"] for r in results)
+
+
+def test_usage_reported_as_per_turn_deltas_not_cumulative():
+    from unittest.mock import MagicMock, patch
+    from antigravity_sdk.bridge import sessions
+    from antigravity_sdk.types import ChatResponse, ResultEvent, TextDeltaEvent, Usage
+
+    sessions._session_map.clear()
+    sessions._system_hashes.clear()
+    sessions._session_history_hashes.clear()
+    sessions._cid_usage.clear()
+
+    turns = [
+        ChatResponse(
+            text="first",
+            conversation_id="cid-delta",
+            usage=Usage(input_tokens=1000, output_tokens=100, total_tokens=1100),
+        ),
+        ChatResponse(
+            text="second",
+            conversation_id="cid-delta",
+            usage=Usage(input_tokens=3500, output_tokens=350, total_tokens=3850),
+        ),
+    ]
+    idx = 0
+
+    async def fake_chat(**kwargs):
+        nonlocal idx
+        resp = turns[idx]
+        idx += 1
+        return resp
+
+    async def fake_stream(**kwargs):
+        yield TextDeltaEvent(event_type="text_delta", conversation_id="cid-delta", text="third")
+        yield ResultEvent(
+            event_type="result",
+            conversation_id="cid-delta",
+            status="SUCCESS",
+            usage=Usage(input_tokens=6000, output_tokens=500, total_tokens=6500),
+        )
+
+    mock_client = MagicMock()
+    mock_client.chat = fake_chat
+    mock_client.stream_events = fake_stream
+
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
+        client = TestClient(app)
+        r1 = client.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "delta-sess"},
+            json={"model": "gemini-helium-high", "messages": [{"role": "user", "content": "1"}]},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["usage"] == {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100}
+
+        r2 = client.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "delta-sess"},
+            json={
+                "model": "gemini-helium-high",
+                "messages": [
+                    {"role": "user", "content": "1"},
+                    {"role": "assistant", "content": "first"},
+                    {"role": "user", "content": "2"},
+                ],
+            },
+        )
+        assert r2.status_code == 200
+        assert r2.json()["usage"] == {"prompt_tokens": 2500, "completion_tokens": 250, "total_tokens": 2750}
+
+        r3 = client.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "delta-sess"},
+            json={
+                "model": "gemini-helium-high",
+                "stream": True,
+                "stream_options": {"include_usage": True},
+                "messages": [
+                    {"role": "user", "content": "1"},
+                    {"role": "assistant", "content": "first"},
+                    {"role": "user", "content": "2"},
+                    {"role": "assistant", "content": "second"},
+                    {"role": "user", "content": "3"},
+                ],
+            },
+        )
+        assert r3.status_code == 200
+        import json
+        usage_lines = [
+            json.loads(line[len("data: "):])["usage"]
+            for line in r3.text.splitlines()
+            if line.startswith("data: ") and line != "data: [DONE]" and '"usage"' in line
+        ]
+        assert usage_lines == [{"prompt_tokens": 2500, "completion_tokens": 150, "total_tokens": 2650}]
+
+        # Deleting the session clears tracked usage
+        assert "cid-delta" in sessions._cid_usage
+        d = client.delete("/v1/conversations/delta-sess")
+        assert d.status_code == 200
+        assert "cid-delta" not in sessions._cid_usage

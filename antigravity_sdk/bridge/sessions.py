@@ -83,7 +83,27 @@ _session_locks: Dict[str, asyncio.Lock] = {}
 _session_last_used: Dict[str, float] = {k: time.time() for k in _session_map}
 _session_configs: Dict[str, Dict[str, Optional[str]]] = {}
 _cid_homes: Dict[str, Optional[str]] = {}
+_cid_usage: Dict[str, tuple[int, int, int]] = {}
 _session_temp_cwds: Dict[str, str] = {}
+
+
+def compute_usage_delta(
+    cid: Optional[str],
+    input_tokens: int,
+    output_tokens: int,
+    total_tokens: int,
+) -> tuple[int, int, int]:
+    """Convert agy's cumulative per-conversation usage into per-turn deltas."""
+    if not cid:
+        return input_tokens, output_tokens, total_tokens
+    prev = _cid_usage.get(cid)
+    _cid_usage[cid] = (input_tokens, output_tokens, total_tokens)
+    if prev is None:
+        return input_tokens, output_tokens, total_tokens
+    prev_in, prev_out, prev_total = prev
+    if input_tokens >= prev_in and output_tokens >= prev_out and total_tokens >= prev_total:
+        return input_tokens - prev_in, output_tokens - prev_out, total_tokens - prev_total
+    return input_tokens, output_tokens, total_tokens
 
 
 def get_or_create_session_workdir(session_key: str) -> str:
@@ -182,6 +202,7 @@ def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
             cleanup_session_workdir(k)
             cleanup_session_lock(k)
             if cid:
+                _cid_usage.pop(cid, None)
                 evicted_cids.append(cid)
 
     if SESSION_MAX_ENTRIES > 0 and len(_session_map) > SESSION_MAX_ENTRIES:
@@ -196,6 +217,7 @@ def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
             cleanup_session_workdir(k)
             cleanup_session_lock(k)
             if cid:
+                _cid_usage.pop(cid, None)
                 evicted_cids.append(cid)
 
     return evicted_cids

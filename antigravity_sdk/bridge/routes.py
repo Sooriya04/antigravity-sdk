@@ -49,6 +49,7 @@ from .prompting import (
 )
 from .sessions import (
     _cid_homes,
+    _cid_usage,
     _get_session_lock,
     _session_configs,
     _session_history_hashes,
@@ -59,6 +60,7 @@ from .sessions import (
     bump_reset_epoch,
     cleanup_session_lock,
     cleanup_session_workdir,
+    compute_usage_delta,
     get_concurrency_semaphore,
     get_or_create_session_workdir,
     get_reset_epoch,
@@ -427,13 +429,19 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                     created=created_ts,
                                 )
                                 if include_usage:
+                                    u_in, u_out, u_total = compute_usage_delta(
+                                        None if ephemeral else (created_conv_id or active_conv_id),
+                                        event.usage.input_tokens,
+                                        event.usage.output_tokens,
+                                        event.usage.total_tokens,
+                                    )
                                     yield format_sse_usage_chunk(
                                         chunk_id=chat_id,
                                         model=req.model,
                                         created=created_ts,
-                                        prompt_tokens=event.usage.input_tokens,
-                                        completion_tokens=event.usage.output_tokens,
-                                        total_tokens=event.usage.total_tokens,
+                                        prompt_tokens=u_in,
+                                        completion_tokens=u_out,
+                                        total_tokens=u_total,
                                     )
                                 yield format_sse_done()
                                 terminal_sent = True
@@ -568,6 +576,13 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     if resp.conversation_id and ephemeral:
         await asyncio.to_thread(purge_conversation_artifacts, resp.conversation_id, effective_home)
 
+    u_in, u_out, u_total = compute_usage_delta(
+        None if ephemeral else (resp.conversation_id or active_conv_id),
+        resp.usage.input_tokens,
+        resp.usage.output_tokens,
+        resp.usage.total_tokens,
+    )
+
     return ChatCompletionResponse(
         id=chat_id,
         model=req.model,
@@ -579,9 +594,9 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
             )
         ],
         usage=UsageInfo(
-            prompt_tokens=resp.usage.input_tokens,
-            completion_tokens=resp.usage.output_tokens,
-            total_tokens=resp.usage.total_tokens,
+            prompt_tokens=u_in,
+            completion_tokens=u_out,
+            total_tokens=u_total,
         ),
     )
 
@@ -608,6 +623,7 @@ async def reset_conversations():
         _session_last_used.clear()
         _session_configs.clear()
         _cid_homes.clear()
+        _cid_usage.clear()
         for k in old_keys:
             cleanup_session_workdir(k)
         await asyncio.to_thread(save_session_map, dict(_session_map))
@@ -628,6 +644,8 @@ async def delete_conversation(session_key: str):
                 _session_last_used.pop(session_key, None)
                 cfg = _session_configs.pop(session_key, None) or {}
                 home = cfg.get("home") or (_cid_homes.pop(cid, None) if cid else None)
+                if cid is not None:
+                    _cid_usage.pop(cid, None)
                 if cid is None:
                     raise HTTPException(status_code=404, detail=f"Session '{session_key}' not found")
                 await asyncio.to_thread(save_session_map, dict(_session_map))
