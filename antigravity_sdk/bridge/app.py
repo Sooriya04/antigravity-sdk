@@ -72,11 +72,15 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-_cors_origins = [
-    o.strip()
-    for o in os.environ.get("AGY_BRIDGE_CORS_ORIGINS", "").split(",")
-    if o.strip()
-]
+def _get_allowed_origins() -> list[str]:
+    return [
+        o.strip()
+        for o in os.environ.get("AGY_BRIDGE_CORS_ORIGINS", "").split(",")
+        if o.strip()
+    ]
+
+
+_cors_origins = _get_allowed_origins()
 
 if _cors_origins:
     app.add_middleware(
@@ -106,14 +110,6 @@ def _get_allowed_hosts() -> set[str]:
         if h.strip()
     }
     return _DEFAULT_ALLOWED_HOSTS | extra
-
-
-def _get_allowed_origins() -> list[str]:
-    return [
-        o.strip()
-        for o in os.environ.get("AGY_BRIDGE_CORS_ORIGINS", "").split(",")
-        if o.strip()
-    ]
 
 
 @app.middleware("http")
