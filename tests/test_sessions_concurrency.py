@@ -81,7 +81,7 @@ def test_concurrent_requests_same_session_are_serialized():
 
     async def _run():
         with patch("antigravity_sdk.bridge.routes.get_client", return_value=FakeClient()):
-            transport = httpx.ASGITransport(app=app)
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
             async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
                 t1 = asyncio.create_task(
                     client.post(
@@ -124,7 +124,7 @@ def test_context_change_while_another_request_is_active():
 
     async def _run():
         with patch("antigravity_sdk.bridge.routes.get_client", return_value=FakeClient()):
-            transport = httpx.ASGITransport(app=app)
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
             async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
                 t1 = asyncio.create_task(
                     client.post(
@@ -185,7 +185,7 @@ def test_image_attachments_preserved_during_concurrent_session_extraction():
 
     async def _run():
         with patch("antigravity_sdk.bridge.routes.get_client", return_value=FakeClient()):
-            transport = httpx.ASGITransport(app=app)
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
             async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
                 t1 = asyncio.create_task(
                     client.post(
@@ -230,7 +230,7 @@ def test_temp_image_dir_cleaned_up_on_validation_failure(tmp_path, monkeypatch):
 
     async def _run():
         with patch("antigravity_sdk.bridge.routes.get_client", return_value=object()):
-            transport = httpx.ASGITransport(app=app)
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
             async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
                 for stream_flag in (False, True):
                     res = await client.post(
@@ -272,7 +272,7 @@ def test_session_reset_during_active_request_prevents_recreation():
             "antigravity_sdk.bridge.routes.purge_conversation_artifacts",
             side_effect=lambda cid: purged.append(cid),
         ):
-            transport = httpx.ASGITransport(app=app)
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
             async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
                 t1 = asyncio.create_task(
                     client.post(
@@ -311,7 +311,7 @@ def test_session_lifecycle_create_restore_expire_and_delete(tmp_path, monkeypatc
     # Delete endpoint
     async def _run_delete():
         with patch("antigravity_sdk.bridge.routes.purge_conversation_artifacts"):
-            transport = httpx.ASGITransport(app=app)
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
             async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
                 res = await client.delete("/v1/conversations/s2")
                 assert res.status_code == 200
@@ -357,3 +357,37 @@ def test_reset_conversations_clears_cid_homes(tmp_path):
 
     asyncio.run(_run())
     assert sessions._cid_homes == {}
+
+
+def test_session_rotation_persists_and_purges_old_cid(tmp_path, monkeypatch):
+    import json
+    from antigravity_sdk.bridge import routes, sessions
+
+    session_file = tmp_path / "sessions.json"
+    monkeypatch.setattr(sessions, "SESSION_FILE", str(session_file))
+    purged = []
+    sessions.touch_session("rot-sess", "cid-old")
+    sessions._system_hashes["rot-sess"] = "old-hash"
+    sessions.save_session_map(dict(sessions._session_map))
+
+    class FailingClient:
+        async def chat(self, **kwargs):
+            raise RuntimeError("boom after rotation")
+
+    async def _run():
+        with patch("antigravity_sdk.bridge.routes.get_client", return_value=FailingClient()), patch(
+            "antigravity_sdk.bridge.routes.purge_conversation_artifacts",
+            side_effect=lambda cid, home=None: purged.append(cid),
+        ):
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+                res = await client.post(
+                    "/v1/chat/completions",
+                    headers={"x-session-id": "rot-sess"},
+                    json={"model": "gemini-4-hydrogen-low", "messages": [{"role": "user", "content": "hi"}]},
+                )
+                assert res.status_code == 500
+
+    asyncio.run(_run())
+    assert purged == ["cid-old"]
+    assert "rot-sess" not in json.loads(session_file.read_text(encoding="utf-8"))

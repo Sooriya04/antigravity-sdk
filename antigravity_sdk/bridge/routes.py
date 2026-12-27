@@ -157,6 +157,9 @@ async def _prepare_session_turn(
     image_dir_holder: List[str],
 ) -> tuple[int, str, Optional[str], bool, str, Optional[List[str]], str, Optional[str], Optional[str], bool]:
     """Read and update session lookup state atomically under _session_lock."""
+    rotated_cid_holder: List[str] = []
+    rotated_home: Optional[str] = None
+    rotated_snapshot: Optional[Dict[str, str]] = None
     async with _session_lock:
         reset_epoch = get_reset_epoch()
         cfg = _session_configs.get(session_key, {})
@@ -171,12 +174,20 @@ async def _prepare_session_turn(
             effective_cwd=effective_cwd,
             effective_effort=effective_effort,
             effective_home=effective_home,
+            rotated_cid_holder=rotated_cid_holder,
         )
+        if rotated_cid_holder:
+            rotated_home = cfg.get("home") or _cid_homes.pop(rotated_cid_holder[0], None)
+            rotated_snapshot = dict(_session_map)
         turn_history_hashes = None if ephemeral else _compute_message_hashes(req)
         created_temp_cwd = False
         if effective_cwd is None:
             effective_cwd = get_or_create_session_workdir(session_key)
             created_temp_cwd = ephemeral
+    if rotated_snapshot is not None:
+        await asyncio.to_thread(save_session_map, rotated_snapshot)
+    for old_cid in rotated_cid_holder:
+        await _purge_cid(old_cid, rotated_home)
     return (
         reset_epoch,
         prompt_to_send,

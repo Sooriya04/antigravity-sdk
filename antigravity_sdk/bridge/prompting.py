@@ -265,6 +265,7 @@ def extract_prompt_and_conversation(
     effective_cwd: Optional[str] = None,
     effective_effort: Optional[str] = None,
     effective_home: Optional[str] = None,
+    rotated_cid_holder: Optional[List[str]] = None,
 ) -> tuple[str, Optional[str], str, bool, str]:
     """Build the agy prompt and resolve/rotate session state.
 
@@ -300,6 +301,8 @@ def extract_prompt_and_conversation(
                     history_diverged = True
 
         if target_conv_id and ((prev_hash and prev_hash != context_hash) or history_diverged):
+            if rotated_cid_holder is not None:
+                rotated_cid_holder.append(target_conv_id)
             _session_map.pop(resolved_key, None)
             _system_hashes.pop(resolved_key, None)
             _session_history_hashes.pop(resolved_key, None)
