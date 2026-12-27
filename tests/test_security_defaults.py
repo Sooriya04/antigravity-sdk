@@ -512,3 +512,33 @@ def test_create_job_forwards_validated_home(monkeypatch, tmp_path):
     job = asyncio.run(run())
     assert job["status"] == "completed"
     assert seen_homes == [str(allowed_home)]
+
+
+def test_job_callback_survives_max_jobs_pruning(monkeypatch):
+    import asyncio
+    from antigravity_sdk.bridge import jobs
+    from antigravity_sdk.types import ChatResponse, Usage
+
+    posted = []
+    monkeypatch.setattr(jobs, "JOB_MAX_ENTRIES", 1)
+    monkeypatch.setattr(jobs, "_validate_callback_url", lambda u: u)
+    monkeypatch.setattr(jobs, "_post_callback_pinned", lambda u, payload: posted.append((u, payload)))
+
+    class FakeClient:
+        async def chat(self, **kwargs):
+            # Simulate an older completed job already present before prune_completed_jobs runs
+            jobs._jobs["old-job"] = {"job_id": "old-job", "status": "completed"}
+            jobs._job_finished_at["old-job"] = 1e18
+            return ChatResponse(text="ok", conversation_id="c-1", usage=Usage())
+
+    async def run():
+        jobs.set_accepting_jobs(True)
+        jobs.create_job(
+            {"prompt": "hello", "callback_url": "https://example.com/hook"},
+            lambda: FakeClient(),
+        )
+        await asyncio.gather(*list(jobs._active_job_tasks), return_exceptions=True)
+
+    asyncio.run(run())
+    assert len(posted) == 1
+    assert b'"status": "completed"' in posted[0][1]

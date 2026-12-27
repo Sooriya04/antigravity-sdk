@@ -201,6 +201,7 @@ def create_job(
 
     async def _run_job() -> None:
         client = client_factory()
+        callback_payload: Optional[bytes] = None
         try:
             async with get_concurrency_semaphore():
                 resp = await client.chat(
@@ -229,6 +230,8 @@ def create_job(
             public_err = exc.public_message if isinstance(exc, AntigravityError) else str(exc)
             _jobs[job_id].update({"status": "failed", "error": public_err})
         finally:
+            if callback_url:
+                callback_payload = json.dumps(_jobs[job_id]).encode("utf-8")
             if temp_cwd:
                 import shutil
 
@@ -236,12 +239,12 @@ def create_job(
             _job_finished_at[job_id] = time.time()
             prune_completed_jobs()
 
-        if callback_url:
+        if callback_url and callback_payload is not None:
             try:
                 await asyncio.to_thread(
                     _post_callback_pinned,
                     callback_url,
-                    json.dumps(_jobs[job_id]).encode("utf-8"),
+                    callback_payload,
                 )
             except Exception as cb_exc:
                 logger.warning("Job %s callback failed: %s", job_id, cb_exc)
