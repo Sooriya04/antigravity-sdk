@@ -481,3 +481,34 @@ def test_ci_includes_macos_latest():
     ci_text = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "macos-latest" in ci_text
     assert "ubuntu-latest" in ci_text
+
+
+def test_create_job_forwards_validated_home(monkeypatch, tmp_path):
+    import asyncio
+    from antigravity_sdk.bridge import jobs
+    from antigravity_sdk.types import ChatResponse, Usage
+
+    allowed_home = tmp_path / "acct"
+    allowed_home.mkdir()
+    monkeypatch.setenv("AGY_BRIDGE_ALLOW_HOME_OVERRIDE", "1")
+    monkeypatch.setenv("AGY_BRIDGE_ALLOWED_HOMES", str(tmp_path))
+
+    seen_homes = []
+
+    class FakeClient:
+        async def chat(self, **kwargs):
+            seen_homes.append(kwargs.get("home"))
+            return ChatResponse(text="ok", conversation_id="c-1", usage=Usage())
+
+    async def run():
+        jobs.set_accepting_jobs(True)
+        created = jobs.create_job(
+            {"prompt": "hello", "home": str(allowed_home)},
+            lambda: FakeClient(),
+        )
+        await asyncio.gather(*list(jobs._active_job_tasks), return_exceptions=True)
+        return jobs.get_job(created["job_id"])
+
+    job = asyncio.run(run())
+    assert job["status"] == "completed"
+    assert seen_homes == [str(allowed_home)]

@@ -182,7 +182,7 @@ def create_job(
         allowlist_env="AGY_BRIDGE_ALLOWED_CWDS",
         label="cwd",
     )
-    validate_path_override(
+    home = validate_path_override(
         body.get("home"),
         allow_env="AGY_BRIDGE_ALLOW_HOME_OVERRIDE",
         allowlist_env="AGY_BRIDGE_ALLOWED_HOMES",
@@ -209,6 +209,7 @@ def create_job(
                     model=model,
                     cwd=cwd,
                     effort=effort,
+                    home=home,
                 )
             _jobs[job_id].update({
                 "status": "completed",
