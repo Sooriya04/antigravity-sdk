@@ -121,26 +121,74 @@ async def _commit_session_turn(
     """Persist session updates if no global reset occurred; return False if invalidated by reset."""
     if ephemeral:
         return True
-    if get_reset_epoch() != reset_epoch:
-        if cid:
-            await _purge_cid(cid, effective_home)
+    async with _session_lock:
+        if get_reset_epoch() != reset_epoch:
+            stale_cid = cid
+        else:
+            stale_cid = None
+            evicted = touch_session(
+                session_key,
+                cid,
+                cwd=req.cwd,
+                effort=req.effort,
+                home=req.home,
+            )
+            if commit_hash:
+                _system_hashes[session_key] = commit_hash
+            if history_hashes is not None:
+                _session_history_hashes[session_key] = history_hashes
+            evicted_items = [(old_cid, _cid_homes.pop(old_cid, None)) for old_cid in evicted]
+            snapshot = dict(_session_map) if cid is not None else None
+            if snapshot is not None:
+                await asyncio.to_thread(save_session_map, snapshot)
+    if stale_cid is not None:
+        if stale_cid:
+            await _purge_cid(stale_cid, effective_home)
         return False
-    evicted = touch_session(
-        session_key,
-        cid,
-        cwd=req.cwd,
-        effort=req.effort,
-        home=req.home,
-    )
-    if cid is not None:
-        await save_session_map_async(_session_map)
-    for old_cid in evicted:
-        await _purge_cid(old_cid, _cid_homes.pop(old_cid, None))
-    if commit_hash:
-        _system_hashes[session_key] = commit_hash
-    if history_hashes is not None:
-        _session_history_hashes[session_key] = history_hashes
+    for old_cid, old_home in evicted_items:
+        await _purge_cid(old_cid, old_home)
     return True
+
+
+async def _prepare_session_turn(
+    req: ChatCompletionRequest,
+    headers: Dict[str, str],
+    session_key: str,
+    image_dir_holder: List[str],
+) -> tuple[int, str, Optional[str], bool, str, Optional[List[str]], str, Optional[str], Optional[str], bool]:
+    """Read and update session lookup state atomically under _session_lock."""
+    async with _session_lock:
+        reset_epoch = get_reset_epoch()
+        cfg = _session_configs.get(session_key, {})
+        effective_cwd = req.cwd if req.cwd is not None else cfg.get("cwd")
+        effective_effort = req.effort if req.effort is not None else cfg.get("effort")
+        effective_home = req.home if req.home is not None else cfg.get("home")
+        prompt_to_send, active_conv_id, _, ephemeral, commit_hash = extract_prompt_and_conversation(
+            req,
+            headers,
+            image_dir_holder=image_dir_holder,
+            session_key=session_key,
+            effective_cwd=effective_cwd,
+            effective_effort=effective_effort,
+            effective_home=effective_home,
+        )
+        turn_history_hashes = None if ephemeral else _compute_message_hashes(req)
+        created_temp_cwd = False
+        if effective_cwd is None:
+            effective_cwd = get_or_create_session_workdir(session_key)
+            created_temp_cwd = ephemeral
+    return (
+        reset_epoch,
+        prompt_to_send,
+        active_conv_id,
+        ephemeral,
+        commit_hash,
+        turn_history_hashes,
+        effective_cwd,
+        effective_effort,
+        effective_home,
+        created_temp_cwd,
+    )
 
 
 _DEFAULT_MODELS = [
@@ -250,24 +298,18 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
             try:
                 await session_lock.acquire()
                 lock_acquired = True
-                reset_epoch = get_reset_epoch()
-                cfg = _session_configs.get(session_key, {})
-                effective_cwd = req.cwd if req.cwd is not None else cfg.get("cwd")
-                effective_effort = req.effort if req.effort is not None else cfg.get("effort")
-                effective_home = req.home if req.home is not None else cfg.get("home")
-                prompt_to_send, active_conv_id, _, ephemeral, commit_hash = extract_prompt_and_conversation(
-                    req,
-                    headers,
-                    image_dir_holder=image_dir_holder,
-                    session_key=session_key,
-                    effective_cwd=effective_cwd,
-                    effective_effort=effective_effort,
-                    effective_home=effective_home,
-                )
-                turn_history_hashes = None if ephemeral else _compute_message_hashes(req)
-                if effective_cwd is None:
-                    effective_cwd = get_or_create_session_workdir(session_key)
-                    created_temp_cwd = ephemeral
+                (
+                    reset_epoch,
+                    prompt_to_send,
+                    active_conv_id,
+                    ephemeral,
+                    commit_hash,
+                    turn_history_hashes,
+                    effective_cwd,
+                    effective_effort,
+                    effective_home,
+                    created_temp_cwd,
+                ) = await _prepare_session_turn(req, headers, session_key, image_dir_holder)
 
                 yield format_sse_chunk(chunk_id=chat_id, model=req.model, role="assistant", created=created_ts)
                 async with get_concurrency_semaphore():
@@ -428,24 +470,18 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     await session_lock.acquire()
     created_temp_cwd = False
     try:
-        reset_epoch = get_reset_epoch()
-        cfg = _session_configs.get(session_key, {})
-        effective_cwd = req.cwd if req.cwd is not None else cfg.get("cwd")
-        effective_effort = req.effort if req.effort is not None else cfg.get("effort")
-        effective_home = req.home if req.home is not None else cfg.get("home")
-        prompt_to_send, active_conv_id, _, ephemeral, commit_hash = extract_prompt_and_conversation(
-            req,
-            headers,
-            image_dir_holder=image_dir_holder,
-            session_key=session_key,
-            effective_cwd=effective_cwd,
-            effective_effort=effective_effort,
-            effective_home=effective_home,
-        )
-        turn_history_hashes = None if ephemeral else _compute_message_hashes(req)
-        if effective_cwd is None:
-            effective_cwd = get_or_create_session_workdir(session_key)
-            created_temp_cwd = ephemeral
+        (
+            reset_epoch,
+            prompt_to_send,
+            active_conv_id,
+            ephemeral,
+            commit_hash,
+            turn_history_hashes,
+            effective_cwd,
+            effective_effort,
+            effective_home,
+            created_temp_cwd,
+        ) = await _prepare_session_turn(req, headers, session_key, image_dir_holder)
 
         async def _run_chat():
             async with get_concurrency_semaphore():
