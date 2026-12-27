@@ -41,6 +41,7 @@ from .types import (
     ToolCallEvent,
     ToolResultEvent,
     Usage,
+    record_tool_event,
 )
 
 
@@ -145,22 +146,8 @@ class AsyncAntigravity:
             if isinstance(event, TextDeltaEvent):
                 collected_text.append(event.text)
 
-            elif isinstance(event, ToolCallEvent):
-                tool_calls_map[event.step_index] = ToolCall(
-                    name=event.tool_name,
-                    parameters=event.parameters,
-                )
-
-            elif isinstance(event, ToolResultEvent):
-                if event.step_index in tool_calls_map:
-                    tool_calls_map[event.step_index].output = event.output
-                    tool_calls_map[event.step_index].duration_seconds = event.duration_seconds
-                else:
-                    tool_calls_map[event.step_index] = ToolCall(
-                        name=event.tool_name,
-                        output=event.output,
-                        duration_seconds=event.duration_seconds,
-                    )
+            elif isinstance(event, (ToolCallEvent, ToolResultEvent)):
+                record_tool_event(tool_calls_map, event)
 
             elif isinstance(event, ResultEvent):
                 status = event.status
@@ -374,6 +361,29 @@ class Antigravity:
                 loop.call_soon_threadsafe(task.cancel)
             t.join(timeout=2.0)
 
+    def _stream_sync(
+        self,
+        async_fn,
+        prompt: str,
+        conversation_id: Optional[str] = None,
+        model: Optional[str] = None,
+        cwd: Optional[str] = None,
+        effort: Optional[str] = None,
+        add_dirs: Optional[List[str]] = None,
+        home: Optional[str] = None,
+    ):
+        return self._run_generator_sync(
+            lambda: async_fn(
+                prompt=prompt,
+                conversation_id=conversation_id,
+                model=model,
+                cwd=cwd,
+                effort=effort,
+                add_dirs=add_dirs,
+                home=home,
+            )
+        )
+
     def stream(
         self,
         prompt: str,
@@ -385,16 +395,15 @@ class Antigravity:
         home: Optional[str] = None,
     ) -> Generator[str, None, None]:
         """Stream text tokens synchronously."""
-        return self._run_generator_sync(
-            lambda: self._async_client.stream(
-                prompt=prompt,
-                conversation_id=conversation_id,
-                model=model,
-                cwd=cwd,
-                effort=effort,
-                add_dirs=add_dirs,
-                home=home,
-            )
+        return self._stream_sync(
+            self._async_client.stream,
+            prompt=prompt,
+            conversation_id=conversation_id,
+            model=model,
+            cwd=cwd,
+            effort=effort,
+            add_dirs=add_dirs,
+            home=home,
         )
 
     def stream_events(
@@ -408,16 +417,15 @@ class Antigravity:
         home: Optional[str] = None,
     ) -> Generator[Event, None, None]:
         """Stream typed events synchronously."""
-        return self._run_generator_sync(
-            lambda: self._async_client.stream_events(
-                prompt=prompt,
-                conversation_id=conversation_id,
-                model=model,
-                cwd=cwd,
-                effort=effort,
-                add_dirs=add_dirs,
-                home=home,
-            )
+        return self._stream_sync(
+            self._async_client.stream_events,
+            prompt=prompt,
+            conversation_id=conversation_id,
+            model=model,
+            cwd=cwd,
+            effort=effort,
+            add_dirs=add_dirs,
+            home=home,
         )
 
     def list_models(self, home: Optional[str] = None) -> List[str]:

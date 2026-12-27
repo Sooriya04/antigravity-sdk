@@ -17,6 +17,7 @@ from .types import (
     ToolCallEvent,
     ToolResultEvent,
     Usage,
+    record_tool_event,
 )
 
 if TYPE_CHECKING:
@@ -66,21 +67,8 @@ class _ConversationStateMixin:
         if isinstance(event, TextDeltaEvent):
             collected.append(event.text)
             return event.text
-        if isinstance(event, ToolCallEvent):
-            turn_tools[event.step_index] = ToolCall(
-                name=event.tool_name,
-                parameters=event.parameters,
-            )
-        elif isinstance(event, ToolResultEvent):
-            if event.step_index in turn_tools:
-                turn_tools[event.step_index].output = event.output
-                turn_tools[event.step_index].duration_seconds = event.duration_seconds
-            else:
-                turn_tools[event.step_index] = ToolCall(
-                    name=event.tool_name,
-                    output=event.output,
-                    duration_seconds=event.duration_seconds,
-                )
+        if isinstance(event, (ToolCallEvent, ToolResultEvent)):
+            record_tool_event(turn_tools, event)
         elif isinstance(event, ResultEvent):
             if event.status and event.status.upper() != "SUCCESS":
                 raise classify_result_error(

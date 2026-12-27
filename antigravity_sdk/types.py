@@ -85,3 +85,22 @@ class ChatResponse:
     duration_seconds: float = 0.0
     tool_calls: List[ToolCall] = field(default_factory=list)
     status: str = "SUCCESS"
+
+
+def record_tool_event(tool_calls_map: Dict[int, ToolCall], event: Event) -> None:
+    """Aggregate ToolCallEvent / ToolResultEvent into `tool_calls_map` keyed by step_index."""
+    if isinstance(event, ToolCallEvent):
+        tool_calls_map[event.step_index] = ToolCall(
+            name=event.tool_name,
+            parameters=event.parameters,
+        )
+    elif isinstance(event, ToolResultEvent):
+        if event.step_index in tool_calls_map:
+            tool_calls_map[event.step_index].output = event.output
+            tool_calls_map[event.step_index].duration_seconds = event.duration_seconds
+        else:
+            tool_calls_map[event.step_index] = ToolCall(
+                name=event.tool_name,
+                output=event.output,
+                duration_seconds=event.duration_seconds,
+            )
