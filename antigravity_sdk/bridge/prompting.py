@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -24,8 +25,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 
 from ..errors import UnsupportedParameterError
-from .models import ChatCompletionRequest
-from .sessions import _session_history_hashes, _session_map, _system_hashes
+from .models import ChatCompletionRequest, ChatMessage
+from .sessions import _cid_turns, _cid_usage, _session_history_hashes, _session_map, _system_hashes, should_rotate_session
 
 _KNOWN_MODEL_PREFIXES = ("antigravity-bridge/", "antigravity/", "ag/")
 _MODEL_ALIASES = {
@@ -231,10 +232,139 @@ def _compute_system_hash(req: ChatCompletionRequest) -> str:
     return hashlib.sha256(sys_text.encode("utf-8")).hexdigest() if sys_text else ""
 
 
+_TOOL_CALLS_TAG_RE = re.compile(r"<tool_calls>\s*(.*?)\s*</tool_calls>", re.DOTALL | re.IGNORECASE)
+_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+
+
+def format_tools_instruction(tools: Any, tool_choice: Any = None) -> str:
+    """Build a compact system instruction exposing OpenAI tools for structured JSON calling."""
+    if not tools or not isinstance(tools, list):
+        return ""
+
+    compact_tools: List[Dict[str, Any]] = []
+    for t in tools:
+        if not isinstance(t, dict):
+            continue
+        fn = t.get("function") if t.get("type") == "function" and isinstance(t.get("function"), dict) else t
+        if not isinstance(fn, dict) or not fn.get("name"):
+            continue
+        desc = str(fn.get("description") or "").strip()
+        if len(desc) > 200:
+            desc = desc[:197] + "..."
+        entry: Dict[str, Any] = {"name": fn["name"]}
+        if desc:
+            entry["description"] = desc
+        if "parameters" in fn:
+            entry["parameters"] = fn["parameters"]
+        compact_tools.append(entry)
+
+    if not compact_tools:
+        return ""
+
+    if tool_choice == "none":
+        choice_rule = "Tool choice is 'none': do NOT call any tools; reply in plain text."
+    elif tool_choice == "required":
+        choice_rule = "Tool choice is 'required': you MUST emit at least one tool call."
+    elif isinstance(tool_choice, dict) and isinstance(tool_choice.get("function"), dict) and tool_choice["function"].get("name"):
+        forced = tool_choice["function"]["name"]
+        choice_rule = f"Tool choice is forced: you MUST call the tool '{forced}'."
+    else:
+        choice_rule = "Call tools when needed; otherwise reply normally in plain text."
+
+    tools_json = json.dumps(compact_tools, separators=(",", ":"), ensure_ascii=False)
+    return (
+        "[EXTERNAL TOOLS — IMPORTANT]\n"
+        "Do NOT run your own internal shell, filesystem, or MCP tools on this turn.\n"
+        f"{choice_rule}\n"
+        "To call one or more external tools, respond ONLY with:\n"
+        '<tool_calls>{"tool_calls":[{"name":"<tool_name>","arguments":{...}}]}</tool_calls>\n'
+        f"Available tools: {tools_json}"
+    )
+
+
+def _format_message_text(msg: ChatMessage, image_dir_holder: Optional[List[str]] = None) -> str:
+    content_text = (
+        extract_content_with_images(msg.content, image_dir_holder)
+        if image_dir_holder is not None
+        else extract_content_text(msg.content)
+    )
+    role = msg.role.lower()
+    if role == "assistant" and msg.tool_calls:
+        calls_json = json.dumps(msg.tool_calls, separators=(",", ":"), ensure_ascii=False)
+        if content_text:
+            return f"Assistant: {content_text}\nAssistant tool_calls: {calls_json}"
+        return f"Assistant tool_calls: {calls_json}"
+    if role == "tool":
+        meta_parts = []
+        if msg.tool_call_id:
+            meta_parts.append(f"id={msg.tool_call_id}")
+        if msg.name:
+            meta_parts.append(f"name={msg.name}")
+        meta = f" ({', '.join(meta_parts)})" if meta_parts else ""
+        return f"Tool result{meta}: {content_text}"
+    return f"{msg.role.capitalize()}: {content_text}"
+
+
+def _normalize_tool_calls_payload(data: Any) -> Optional[List[Dict[str, Any]]]:
+    raw_calls = None
+    if isinstance(data, dict) and isinstance(data.get("tool_calls"), list):
+        raw_calls = data["tool_calls"]
+    elif isinstance(data, list):
+        raw_calls = data
+    if not raw_calls:
+        return None
+
+    normalized: List[Dict[str, Any]] = []
+    for item in raw_calls:
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function") if isinstance(item.get("function"), dict) else item
+        name = fn.get("name")
+        if not name or not isinstance(name, str):
+            continue
+        raw_args = fn.get("arguments", {})
+        if isinstance(raw_args, str):
+            arguments = raw_args
+        else:
+            arguments = json.dumps(raw_args if raw_args is not None else {}, ensure_ascii=False)
+        call_id = item.get("id") if isinstance(item.get("id"), str) and item.get("id") else f"call_{uuid.uuid4().hex[:12]}"
+        normalized.append({
+            "id": call_id,
+            "type": "function",
+            "function": {"name": name, "arguments": arguments},
+        })
+    return normalized or None
+
+
+def parse_tool_calls(text: str) -> Optional[List[Dict[str, Any]]]:
+    """Parse structured `<tool_calls>...</tool_calls>` JSON output into OpenAI tool_calls."""
+    if not text:
+        return None
+    candidates: List[str] = []
+    m = _TOOL_CALLS_TAG_RE.search(text)
+    if m:
+        candidates.append(m.group(1).strip())
+    for fm in _JSON_FENCE_RE.finditer(text):
+        candidates.append(fm.group(1).strip())
+    stripped = text.strip()
+    if stripped.startswith("{") and '"tool_calls"' in stripped:
+        candidates.append(stripped)
+
+    for raw in candidates:
+        try:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        calls = _normalize_tool_calls_payload(data)
+        if calls:
+            return calls
+    return None
+
+
 def _compute_message_hashes(req: ChatCompletionRequest) -> List[str]:
     return [
         hashlib.sha256(
-            f"{m.role.lower()}:{extract_content_text(m.content)}".encode("utf-8")
+            f"{m.role.lower()}:{extract_content_text(m.content)}:{json.dumps(m.tool_calls, sort_keys=True) if m.tool_calls else ''}:{m.tool_call_id or ''}".encode("utf-8")
         ).hexdigest()
         for m in req.messages
     ]
@@ -274,7 +404,8 @@ def extract_prompt_and_conversation(
     are not replayed unless the system prompt, model, cwd, effort, or home changes.
     """
     resolved_key = session_key or resolve_session_key(req, headers)
-    ephemeral = is_ephemeral_request(req) or resolved_key.startswith("auto_")
+    has_tools = bool(req.tools)
+    ephemeral = has_tools or is_ephemeral_request(req) or resolved_key.startswith("auto_")
     sys_hash = _compute_system_hash(req)
     cwd_val = req.cwd if req.cwd is not None else (effective_cwd or "")
     effort_val = req.effort if req.effort is not None else (effective_effort or "")
@@ -300,12 +431,15 @@ def extract_prompt_and_conversation(
                 if current_history[0] == prev_history[0]:
                     history_diverged = True
 
-        if target_conv_id and ((prev_hash and prev_hash != context_hash) or history_diverged):
+        over_limit = should_rotate_session(target_conv_id)
+        if target_conv_id and ((prev_hash and prev_hash != context_hash) or history_diverged or over_limit):
             if rotated_cid_holder is not None:
                 rotated_cid_holder.append(target_conv_id)
             _session_map.pop(resolved_key, None)
             _system_hashes.pop(resolved_key, None)
             _session_history_hashes.pop(resolved_key, None)
+            _cid_usage.pop(target_conv_id, None)
+            _cid_turns.pop(target_conv_id, None)
             target_conv_id = None
 
     pending_sys_hash = ""
@@ -320,22 +454,20 @@ def extract_prompt_and_conversation(
         else:
             if not ephemeral:
                 pending_sys_hash = context_hash
-            if len(req.messages) == 1:
+            parts: List[str] = []
+            if has_tools:
+                tools_block = format_tools_instruction(req.tools, req.tool_choice)
+                if tools_block:
+                    parts.append(tools_block)
+            if len(req.messages) == 1 and not parts:
                 prompt = (
                     extract_content_with_images(req.messages[0].content, image_dir_holder)
                     if image_dir_holder is not None
                     else extract_content_text(req.messages[0].content)
                 )
             else:
-                parts = []
                 for msg in req.messages:
-                    role = msg.role.capitalize()
-                    content = (
-                        extract_content_with_images(msg.content, image_dir_holder)
-                        if image_dir_holder is not None
-                        else extract_content_text(msg.content)
-                    )
-                    parts.append(f"{role}: {content}")
+                    parts.append(_format_message_text(msg, image_dir_holder))
                 prompt = "\n".join(parts)
     except BaseException:
         cleanup_image_dir(image_dir_holder)

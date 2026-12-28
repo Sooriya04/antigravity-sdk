@@ -190,6 +190,7 @@ def create_job(
     )
     effort = body.get("effort")
     conversation_id = body.get("conversation_id")
+    continue_recent = bool(body.get("continue_recent", True)) if not conversation_id else False
     temp_cwd = None
     if cwd is None:
         import tempfile
@@ -211,6 +212,9 @@ def create_job(
                     cwd=cwd,
                     effort=effort,
                     home=home,
+                    dangerously_skip_permissions=True,
+                    mode="accept-edits",
+                    continue_recent=continue_recent,
                 )
             _jobs[job_id].update({
                 "status": "completed",

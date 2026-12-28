@@ -256,6 +256,8 @@ async def run_agy_stream(
     effort: Optional[str] = None,
     agy_path: Optional[str] = None,
     home: Optional[str] = None,
+    mode: Optional[str] = None,
+    continue_recent: bool = False,
 ) -> AsyncGenerator[Event, None]:
     """Execute agy in headless mode with stream-json output and yield typed Event objects."""
     executable = agy_path or find_agy_binary()
@@ -271,8 +273,13 @@ async def run_agy_stream(
     if dangerously_skip_permissions:
         cmd.append("--dangerously-skip-permissions")
 
+    if mode:
+        cmd.extend(["--mode", mode])
+
     if conversation_id:
         cmd.extend(["--conversation", conversation_id])
+    elif continue_recent:
+        cmd.append("-c")
 
     if model:
         cmd.extend(["--model", model])

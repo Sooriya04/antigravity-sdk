@@ -24,6 +24,7 @@ def format_sse_chunk(
     role: Optional[str] = None,
     finish_reason: Optional[str] = None,
     created: Optional[int] = None,
+    tool_calls: Optional[list[dict[str, Any]]] = None,
 ) -> str:
     """Format a single OpenAI chat completion chunk as an SSE event line."""
     delta: dict[str, Any] = {}
@@ -31,6 +32,8 @@ def format_sse_chunk(
         delta["role"] = role
     if content is not None:
         delta["content"] = content
+    if tool_calls is not None:
+        delta["tool_calls"] = tool_calls
 
     payload = {
         "id": chunk_id,

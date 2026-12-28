@@ -42,6 +42,7 @@ from .prompting import (
     extract_content_with_images,
     extract_prompt_and_conversation,
     is_ephemeral_request,
+    parse_tool_calls,
     resolve_session_key,
     validate_path_override,
     validate_request_images,
@@ -49,6 +50,7 @@ from .prompting import (
 )
 from .sessions import (
     _cid_homes,
+    _cid_turns,
     _cid_usage,
     _get_session_lock,
     _session_configs,
@@ -310,6 +312,11 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     session_lock = _get_session_lock(session_key)
     chat_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     image_dir_holder: List[str] = []
+    has_tools = bool(req.tools)
+    allow_tool_calls = has_tools and req.tool_choice != "none"
+    chat_call_kwargs: Dict[str, Any] = (
+        {"dangerously_skip_permissions": False, "mode": "plan"} if has_tools else {}
+    )
 
     if req.stream:
         validate_request_images(req)
@@ -319,6 +326,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
         async def event_generator() -> AsyncGenerator[str, None]:
             created_conv_id: Optional[str] = None
             text_emitted = False
+            buffered_text: List[str] = []
             terminal_sent = False
             lock_acquired = False
             created_temp_cwd = False
@@ -350,6 +358,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                         effort=effective_effort,
                         add_dirs=image_dir_holder or None,
                         home=effective_home,
+                        **chat_call_kwargs,
                     )
                     disconnect_task = asyncio.create_task(_wait_for_disconnect(request))
                     next_event_task: Optional[asyncio.Task[Any]] = None
@@ -379,13 +388,16 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
 
                             if isinstance(event, TextDeltaEvent):
                                 if event.text:
-                                    text_emitted = True
-                                    yield format_sse_chunk(
-                                        chunk_id=chat_id,
-                                        model=req.model,
-                                        content=event.text,
-                                        created=created_ts,
-                                    )
+                                    if allow_tool_calls:
+                                        buffered_text.append(event.text)
+                                    else:
+                                        text_emitted = True
+                                        yield format_sse_chunk(
+                                            chunk_id=chat_id,
+                                            model=req.model,
+                                            content=event.text,
+                                            created=created_ts,
+                                        )
                             elif isinstance(event, ToolCallEvent):
                                 yield f": agy running tool {event.tool_name}\n\n"
                             elif isinstance(event, ToolResultEvent):
@@ -398,7 +410,31 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                         raw=event.raw,
                                         conversation_id=created_conv_id,
                                     )
-                                if not text_emitted and event.response:
+                                parsed_calls: Optional[List[Dict[str, Any]]] = None
+                                if allow_tool_calls:
+                                    full_buf = "".join(buffered_text) or event.response or ""
+                                    parsed_calls = parse_tool_calls(full_buf)
+                                    if parsed_calls:
+                                        text_emitted = True
+                                        stream_calls = [
+                                            {"index": i, **tc}
+                                            for i, tc in enumerate(parsed_calls)
+                                        ]
+                                        yield format_sse_chunk(
+                                            chunk_id=chat_id,
+                                            model=req.model,
+                                            tool_calls=stream_calls,
+                                            created=created_ts,
+                                        )
+                                    elif full_buf:
+                                        text_emitted = True
+                                        yield format_sse_chunk(
+                                            chunk_id=chat_id,
+                                            model=req.model,
+                                            content=full_buf,
+                                            created=created_ts,
+                                        )
+                                elif not text_emitted and event.response:
                                     text_emitted = True
                                     yield format_sse_chunk(
                                         chunk_id=chat_id,
@@ -425,7 +461,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                 yield format_sse_chunk(
                                     chunk_id=chat_id,
                                     model=req.model,
-                                    finish_reason="stop",
+                                    finish_reason="tool_calls" if parsed_calls else "stop",
                                     created=created_ts,
                                 )
                                 if include_usage:
@@ -528,6 +564,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     effort=effective_effort,
                     add_dirs=image_dir_holder or None,
                     home=effective_home,
+                    **chat_call_kwargs,
                 )
 
         chat_task = asyncio.create_task(_run_chat())
@@ -583,14 +620,22 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
         resp.usage.total_tokens,
     )
 
+    parsed_calls = parse_tool_calls(resp.text) if allow_tool_calls else None
+    if parsed_calls:
+        resp_msg = ResponseMessage(role="assistant", content=None, tool_calls=parsed_calls)
+        finish_reason = "tool_calls"
+    else:
+        resp_msg = ResponseMessage(role="assistant", content=resp.text)
+        finish_reason = "stop"
+
     return ChatCompletionResponse(
         id=chat_id,
         model=req.model,
         choices=[
             ChatCompletionResponseChoice(
                 index=0,
-                message=ResponseMessage(role="assistant", content=resp.text),
-                finish_reason="stop",
+                message=resp_msg,
+                finish_reason=finish_reason,
             )
         ],
         usage=UsageInfo(
@@ -624,6 +669,7 @@ async def reset_conversations():
         _session_configs.clear()
         _cid_homes.clear()
         _cid_usage.clear()
+        _cid_turns.clear()
         for k in old_keys:
             cleanup_session_workdir(k)
         await asyncio.to_thread(save_session_map, dict(_session_map))
@@ -646,6 +692,7 @@ async def delete_conversation(session_key: str):
                 home = cfg.get("home") or (_cid_homes.pop(cid, None) if cid else None)
                 if cid is not None:
                     _cid_usage.pop(cid, None)
+                    _cid_turns.pop(cid, None)
                 if cid is None:
                     raise HTTPException(status_code=404, detail=f"Session '{session_key}' not found")
                 await asyncio.to_thread(save_session_map, dict(_session_map))

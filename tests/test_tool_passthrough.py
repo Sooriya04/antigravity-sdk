@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from unittest.mock import MagicMock, patch
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from antigravity_sdk.bridge import jobs, sessions
+from antigravity_sdk.bridge.app import app
+from antigravity_sdk.bridge.models import ChatCompletionRequest, ChatMessage
+from antigravity_sdk.bridge.prompting import (
+    extract_prompt_and_conversation,
+    format_tools_instruction,
+    parse_tool_calls,
+)
+from antigravity_sdk.types import ChatResponse, ResultEvent, TextDeltaEvent, Usage
+
+
+SAMPLE_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "fact_store",
+            "description": "Store or search durable facts in Holographic memory. " + ("x" * 300),
+            "parameters": {
+                "type": "object",
+                "properties": {"action": {"type": "string"}, "query": {"type": "string"}},
+                "required": ["action"],
+            },
+        },
+    }
+]
+
+
+@pytest.fixture(autouse=True)
+def _clean_state():
+    sessions._session_map.clear()
+    sessions._system_hashes.clear()
+    sessions._session_history_hashes.clear()
+    sessions._cid_usage.clear()
+    sessions._cid_turns.clear()
+    sessions._session_configs.clear()
+    sessions._session_temp_cwds.clear()
+    jobs._jobs.clear()
+    jobs._job_finished_at.clear()
+    jobs._active_job_tasks.clear()
+    jobs.set_accepting_jobs(True)
+    yield
+
+
+def test_tool_schema_injection_and_tool_history_formatting():
+    instr_required = format_tools_instruction(SAMPLE_TOOLS, tool_choice="required")
+    assert "MUST emit at least one tool call" in instr_required
+    assert "fact_store" in instr_required
+    assert "..." in instr_required  # description truncated
+
+    instr_none = format_tools_instruction(SAMPLE_TOOLS, tool_choice="none")
+    assert "do NOT call any tools" in instr_none
+
+    instr_forced = format_tools_instruction(
+        SAMPLE_TOOLS,
+        tool_choice={"type": "function", "function": {"name": "fact_store"}},
+    )
+    assert "MUST call the tool 'fact_store'" in instr_forced
+
+    req = ChatCompletionRequest(
+        model="gemini-helium-low",
+        tools=SAMPLE_TOOLS,
+        tool_choice="auto",
+        messages=[
+            ChatMessage(role="user", content="Remember I like coffee."),
+            ChatMessage(
+                role="assistant",
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "fact_store", "arguments": '{"action":"store"}'},
+                    }
+                ],
+            ),
+            ChatMessage(
+                role="tool",
+                tool_call_id="call_1",
+                name="fact_store",
+                content='{"saved": true}',
+            ),
+            ChatMessage(role="user", content="Did you save it?"),
+        ],
+    )
+    prompt, conv_id, _, ephemeral, _ = extract_prompt_and_conversation(
+        req, {"x-session-id": "tool-sess"}
+    )
+    assert conv_id is None
+    assert ephemeral is True
+    assert "[EXTERNAL TOOLS — IMPORTANT]" in prompt
+    assert "Assistant tool_calls:" in prompt
+    assert "Tool result (id=call_1, name=fact_store): {\"saved\": true}" in prompt
+
+
+def test_parse_tool_calls_variants():
+    tagged = parse_tool_calls(
+        '<tool_calls>{"tool_calls":[{"name":"fact_store","arguments":{"action":"search","query":"coffee"}}]}</tool_calls>'
+    )
+    assert tagged is not None
+    assert len(tagged) == 1
+    assert tagged[0]["type"] == "function"
+    assert tagged[0]["id"].startswith("call_")
+    assert tagged[0]["function"]["name"] == "fact_store"
+    assert json.loads(tagged[0]["function"]["arguments"]) == {"action": "search", "query": "coffee"}
+
+    assert parse_tool_calls("Just a normal answer with no tools.") is None
+
+
+def test_chat_completions_non_streaming_tool_calls_and_read_only_mode():
+    seen_kwargs = {}
+
+    async def fake_chat(prompt, **kwargs):
+        seen_kwargs.update(kwargs)
+        return ChatResponse(
+            text='<tool_calls>{"tool_calls":[{"name":"fact_store","arguments":{"action":"search"}}]}</tool_calls>',
+            conversation_id="cid-t1",
+            usage=Usage(input_tokens=100, output_tokens=20, total_tokens=120),
+        )
+
+    mock_client = MagicMock()
+    mock_client.chat = fake_chat
+
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
+        client = TestClient(app)
+        res = client.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "hermes-tool-1"},
+            json={
+                "model": "gemini-helium-low",
+                "tools": SAMPLE_TOOLS,
+                "tool_choice": "auto",
+                "messages": [{"role": "user", "content": "check my facts"}],
+            },
+        )
+    assert res.status_code == 200
+    body = res.json()
+    choice = body["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    assert choice["message"]["content"] is None
+    assert choice["message"]["tool_calls"][0]["function"]["name"] == "fact_store"
+    assert seen_kwargs["dangerously_skip_permissions"] is False
+    assert seen_kwargs["mode"] == "plan"
+    assert "hermes-tool-1" not in sessions._session_map
+
+
+def test_chat_completions_streaming_sse_tool_calls():
+    seen_kwargs = {}
+
+    async def fake_stream(prompt, **kwargs):
+        seen_kwargs.update(kwargs)
+        yield TextDeltaEvent(event_type="text_delta", conversation_id="cid-s1", text="<tool_calls>")
+        yield TextDeltaEvent(
+            event_type="text_delta",
+            conversation_id="cid-s1",
+            text='{"tool_calls":[{"name":"fact_store","arguments":{"action":"get"}}]}</tool_calls>',
+        )
+        yield ResultEvent(
+            event_type="result",
+            conversation_id="cid-s1",
+            status="SUCCESS",
+            usage=Usage(input_tokens=50, output_tokens=15, total_tokens=65),
+        )
+
+    mock_client = MagicMock()
+    mock_client.stream_events = fake_stream
+
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
+        client = TestClient(app)
+        res = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "gemini-helium-low",
+                "stream": True,
+                "tools": SAMPLE_TOOLS,
+                "messages": [{"role": "user", "content": "get facts"}],
+            },
+        )
+    assert res.status_code == 200
+    assert seen_kwargs["dangerously_skip_permissions"] is False
+    assert seen_kwargs["mode"] == "plan"
+
+    events = [
+        json.loads(line[len("data: "):])
+        for line in res.text.splitlines()
+        if line.startswith("data: ") and line != "data: [DONE]"
+    ]
+    tool_chunks = [e for e in events if e["choices"] and e["choices"][0]["delta"].get("tool_calls")]
+    assert len(tool_chunks) == 1
+    tc = tool_chunks[0]["choices"][0]["delta"]["tool_calls"][0]
+    assert tc["index"] == 0
+    assert tc["function"]["name"] == "fact_store"
+    finish_reasons = [e["choices"][0]["finish_reason"] for e in events if e["choices"] and e["choices"][0]["finish_reason"]]
+    assert finish_reasons == ["tool_calls"]
+    assert "data: [DONE]" in res.text
+
+
+def test_jobs_route_keeps_accept_edits_skip_permissions_and_continue_recent():
+    seen_kwargs = {}
+
+    async def fake_chat(prompt, **kwargs):
+        seen_kwargs.update(kwargs)
+        return ChatResponse(text="edited repo", conversation_id="cid-job-1")
+
+    mock_client = MagicMock()
+    mock_client.chat = fake_chat
+
+    async def _run():
+        created = jobs.create_job({"prompt": "fix bug", "model": "gemini-helium-low"}, lambda: mock_client)
+        await asyncio.gather(*list(jobs._active_job_tasks))
+        return jobs.get_job(created["job_id"])
+
+    result = asyncio.run(_run())
+    assert result["status"] == "completed"
+    assert seen_kwargs["dangerously_skip_permissions"] is True
+    assert seen_kwargs["mode"] == "accept-edits"
+    assert seen_kwargs["continue_recent"] is True
+
+
+def test_session_rotates_on_max_turns_and_max_input_tokens(monkeypatch):
+    sessions._session_map["rot-turns"] = "cid-old-turns"
+    sessions._cid_turns["cid-old-turns"] = 3
+    monkeypatch.setattr(sessions, "SESSION_MAX_TURNS", 3)
+    monkeypatch.setattr(sessions, "SESSION_MAX_INPUT_TOKENS", 0)
+
+    rotated = []
+    req1 = ChatCompletionRequest(
+        model="gemini-helium-low",
+        messages=[
+            ChatMessage(role="user", content="1"),
+            ChatMessage(role="assistant", content="a1"),
+            ChatMessage(role="user", content="2"),
+        ],
+    )
+    _, conv1, _, _, _ = extract_prompt_and_conversation(
+        req1, {"x-session-id": "rot-turns"}, rotated_cid_holder=rotated
+    )
+    assert conv1 is None
+    assert rotated == ["cid-old-turns"]
+    assert "rot-turns" not in sessions._session_map
+
+    sessions._session_map["rot-tokens"] = "cid-old-tokens"
+    sessions._cid_usage["cid-old-tokens"] = (250_000, 1_000, 251_000)
+    monkeypatch.setattr(sessions, "SESSION_MAX_TURNS", 0)
+    monkeypatch.setattr(sessions, "SESSION_MAX_INPUT_TOKENS", 200_000)
+
+    rotated2 = []
+    _, conv2, _, _, _ = extract_prompt_and_conversation(
+        req1, {"x-session-id": "rot-tokens"}, rotated_cid_holder=rotated2
+    )
+    assert conv2 is None
+    assert rotated2 == ["cid-old-tokens"]
+    assert "rot-tokens" not in sessions._session_map

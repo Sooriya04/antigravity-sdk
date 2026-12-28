@@ -36,6 +36,8 @@ def resolve_session_file() -> str:
 SESSION_FILE = resolve_session_file()
 SESSION_TTL_SECONDS = float(os.environ.get("AGY_BRIDGE_SESSION_TTL", "86400"))
 SESSION_MAX_ENTRIES = int(os.environ.get("AGY_BRIDGE_MAX_SESSIONS", "100"))
+SESSION_MAX_TURNS = int(os.environ.get("AGY_BRIDGE_MAX_SESSION_TURNS", "40"))
+SESSION_MAX_INPUT_TOKENS = int(os.environ.get("AGY_BRIDGE_MAX_SESSION_INPUT_TOKENS", "200000"))
 _session_lock = asyncio.Lock()
 
 
@@ -84,6 +86,7 @@ _session_last_used: Dict[str, float] = {k: time.time() for k in _session_map}
 _session_configs: Dict[str, Dict[str, Optional[str]]] = {}
 _cid_homes: Dict[str, Optional[str]] = {}
 _cid_usage: Dict[str, tuple[int, int, int]] = {}
+_cid_turns: Dict[str, int] = {}
 _session_temp_cwds: Dict[str, str] = {}
 
 
@@ -96,6 +99,7 @@ def compute_usage_delta(
     """Convert agy's cumulative per-conversation usage into per-turn deltas."""
     if not cid:
         return input_tokens, output_tokens, total_tokens
+    _cid_turns[cid] = _cid_turns.get(cid, 0) + 1
     prev = _cid_usage.get(cid)
     _cid_usage[cid] = (input_tokens, output_tokens, total_tokens)
     if prev is None:
@@ -104,6 +108,21 @@ def compute_usage_delta(
     if input_tokens >= prev_in and output_tokens >= prev_out and total_tokens >= prev_total:
         return input_tokens - prev_in, output_tokens - prev_out, total_tokens - prev_total
     return input_tokens, output_tokens, total_tokens
+
+
+def should_rotate_session(cid: Optional[str]) -> bool:
+    """Return True if a conversation has hit the configured turn or cumulative input-token cap."""
+    if not cid:
+        return False
+    max_turns = SESSION_MAX_TURNS
+    max_in = SESSION_MAX_INPUT_TOKENS
+    if max_turns > 0 and _cid_turns.get(cid, 0) >= max_turns:
+        return True
+    if max_in > 0:
+        usage = _cid_usage.get(cid)
+        if usage is not None and usage[0] >= max_in:
+            return True
+    return False
 
 
 def get_or_create_session_workdir(session_key: str) -> str:
@@ -203,6 +222,7 @@ def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
             cleanup_session_lock(k)
             if cid:
                 _cid_usage.pop(cid, None)
+                _cid_turns.pop(cid, None)
                 evicted_cids.append(cid)
 
     if SESSION_MAX_ENTRIES > 0 and len(_session_map) > SESSION_MAX_ENTRIES:
@@ -218,6 +238,7 @@ def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
             cleanup_session_lock(k)
             if cid:
                 _cid_usage.pop(cid, None)
+                _cid_turns.pop(cid, None)
                 evicted_cids.append(cid)
 
     return evicted_cids

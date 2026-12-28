@@ -71,22 +71,32 @@ class AsyncAntigravity:
         effort: Optional[str] = None,
         add_dirs: Optional[List[str]] = None,
         home: Optional[str] = None,
+        dangerously_skip_permissions: Optional[bool] = None,
+        mode: Optional[str] = None,
+        continue_recent: bool = False,
     ) -> AsyncGenerator[Event, None]:
         """Stream real-time events (init, token deltas, tool calls, results) from the agent."""
         selected_model = model or self.default_model
         work_dir = cwd or self.default_cwd
         effective_home = home or self.home
+        effective_skip = (
+            self.dangerously_skip_permissions
+            if dangerously_skip_permissions is None
+            else dangerously_skip_permissions
+        )
 
         async for event in run_agy_stream(
             prompt=prompt,
             conversation_id=conversation_id,
             model=selected_model,
             cwd=work_dir,
-            dangerously_skip_permissions=self.dangerously_skip_permissions,
+            dangerously_skip_permissions=effective_skip,
             add_dirs=add_dirs,
             effort=effort,
             agy_path=self.agy_path,
             home=effective_home,
+            mode=mode,
+            continue_recent=continue_recent,
         ):
             yield event
 
@@ -122,6 +132,9 @@ class AsyncAntigravity:
         effort: Optional[str] = None,
         add_dirs: Optional[List[str]] = None,
         home: Optional[str] = None,
+        dangerously_skip_permissions: Optional[bool] = None,
+        mode: Optional[str] = None,
+        continue_recent: bool = False,
     ) -> ChatResponse:
         """Execute a full turn non-interactively and return the final ChatResponse."""
         collected_text: List[str] = []
@@ -139,6 +152,9 @@ class AsyncAntigravity:
             effort=effort,
             add_dirs=add_dirs,
             home=home,
+            dangerously_skip_permissions=dangerously_skip_permissions,
+            mode=mode,
+            continue_recent=continue_recent,
         ):
             if event.conversation_id:
                 conv_id = event.conversation_id
