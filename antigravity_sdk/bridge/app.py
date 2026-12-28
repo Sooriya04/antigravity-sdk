@@ -53,6 +53,9 @@ async def _check_agy_auth_on_startup() -> None:
 async def lifespan(_app: FastAPI):
     """Manage bridge startup and bounded graceful shutdown."""
     set_accepting_jobs(True)
+    no_auth = os.environ.get("AGY_BRIDGE_NO_AUTH", "").lower() in ("1", "true", "yes")
+    if not no_auth and not os.environ.get("AGY_BRIDGE_API_KEY"):
+        logger.warning("Generated AGY_BRIDGE_API_KEY for this session: %s", _GENERATED_API_KEY)
     logger.warning("Anyone with this key can run commands as %s", getpass.getuser())
     await _check_agy_auth_on_startup()
     try:

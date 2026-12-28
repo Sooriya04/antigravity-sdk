@@ -46,7 +46,9 @@ def load_session_map() -> Dict[str, str]:
     if os.path.exists(SESSION_FILE):
         try:
             with open(SESSION_FILE, "r") as f:
-                return json.load(f)
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
         except Exception:
             pass
     return {}
@@ -207,12 +209,8 @@ def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
     current = now if now is not None else time.time()
     evicted_cids: List[str] = []
 
-    if SESSION_TTL_SECONDS > 0:
-        expired = [
-            k for k in list(_session_map)
-            if current - _session_last_used.get(k, current) > SESSION_TTL_SECONDS
-        ]
-        for k in expired:
+    def _evict(keys: List[str]) -> None:
+        for k in keys:
             cid = _session_map.pop(k, None)
             _system_hashes.pop(k, None)
             _session_history_hashes.pop(k, None)
@@ -225,21 +223,15 @@ def prune_stale_sessions(now: Optional[float] = None) -> List[str]:
                 _cid_turns.pop(cid, None)
                 evicted_cids.append(cid)
 
+    if SESSION_TTL_SECONDS > 0:
+        _evict([
+            k for k in list(_session_map)
+            if current - _session_last_used.get(k, current) > SESSION_TTL_SECONDS
+        ])
+
     if SESSION_MAX_ENTRIES > 0 and len(_session_map) > SESSION_MAX_ENTRIES:
         ordered = sorted(_session_map.keys(), key=lambda k: _session_last_used.get(k, 0.0))
-        excess = len(_session_map) - SESSION_MAX_ENTRIES
-        for k in ordered[:excess]:
-            cid = _session_map.pop(k, None)
-            _system_hashes.pop(k, None)
-            _session_history_hashes.pop(k, None)
-            _session_last_used.pop(k, None)
-            _session_configs.pop(k, None)
-            cleanup_session_workdir(k)
-            cleanup_session_lock(k)
-            if cid:
-                _cid_usage.pop(cid, None)
-                _cid_turns.pop(cid, None)
-                evicted_cids.append(cid)
+        _evict(ordered[: len(_session_map) - SESSION_MAX_ENTRIES])
 
     return evicted_cids
 
@@ -278,7 +270,7 @@ def purge_conversation_artifacts(cid: str, home: Optional[str] = None):
     try:
         db_path = os.path.join(cli_base, "conversation_summaries.db")
         if os.path.exists(db_path):
-            with sqlite3.connect(db_path) as conn:
+            with sqlite3.connect(db_path, timeout=2.0) as conn:
                 cur = conn.cursor()
                 cur.execute("DELETE FROM conversation_summaries WHERE conversation_id = ?", (cid,))
                 try:

@@ -32,9 +32,9 @@ from .process import (
 )
 from .conversation import Conversation, AsyncConversation
 from .types import (
+    DEFAULT_MODELS,
     ChatResponse,
     Event,
-    InitEvent,
     ResultEvent,
     TextDeltaEvent,
     ToolCall,
@@ -250,14 +250,7 @@ class AsyncAntigravity:
             if parts and not ("\u2800" <= parts[0][0] <= "\u28ff") and not parts[0].startswith("Fetch"):
                 models.append(parts[0])
 
-        return models or [
-            "gemini-helium-high",
-            "gemini-helium-medium",
-            "gemini-helium-low",
-            "gemini-4-hydrogen-high",
-            "gemini-4-hydrogen-medium",
-            "gemini-4-hydrogen-low",
-        ]
+        return models or list(DEFAULT_MODELS)
 
     def conversation(
         self,
@@ -374,7 +367,10 @@ class Antigravity:
             loop = state["loop"]
             task = state["task"]
             if loop is not None and task is not None and not loop.is_closed():
-                loop.call_soon_threadsafe(task.cancel)
+                try:
+                    loop.call_soon_threadsafe(task.cancel)
+                except RuntimeError:
+                    pass
             t.join(timeout=2.0)
 
     def _stream_sync(

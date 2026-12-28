@@ -166,24 +166,36 @@ def create_job(
     if not _accepting_jobs:
         raise HTTPException(status_code=503, detail="Bridge is shutting down and not accepting new jobs")
 
-    prompt = (body.get("prompt") or "").strip()
-    if not prompt:
+    raw_prompt = body.get("prompt")
+    if not isinstance(raw_prompt, str) or not raw_prompt.strip():
         raise HTTPException(status_code=400, detail="prompt is required")
+    prompt = raw_prompt.strip()
 
     callback_url = body.get("callback_url")
     if callback_url is not None:
-        callback_url = _validate_callback_url(str(callback_url))
+        if not isinstance(callback_url, str):
+            raise HTTPException(status_code=400, detail="callback_url must be a valid http(s) URL")
+        callback_url = _validate_callback_url(callback_url)
 
     job_id = f"job-{uuid.uuid4().hex[:10]}"
-    model = clean_model_name(body.get("model") or "gemini-4-hydrogen-low")
+    raw_model = body.get("model")
+    if raw_model is not None and not isinstance(raw_model, str):
+        raise HTTPException(status_code=400, detail="model must be a string")
+    model = clean_model_name(raw_model or "gemini-4-hydrogen-low")
+    raw_cwd = body.get("cwd")
+    if raw_cwd is not None and not isinstance(raw_cwd, str):
+        raise HTTPException(status_code=400, detail="cwd must be a string")
     cwd = validate_path_override(
-        body.get("cwd"),
+        raw_cwd,
         allow_env="AGY_BRIDGE_ALLOW_CWD_OVERRIDE",
         allowlist_env="AGY_BRIDGE_ALLOWED_CWDS",
         label="cwd",
     )
+    raw_home = body.get("home")
+    if raw_home is not None and not isinstance(raw_home, str):
+        raise HTTPException(status_code=400, detail="home must be a string")
     home = validate_path_override(
-        body.get("home"),
+        raw_home,
         allow_env="AGY_BRIDGE_ALLOW_HOME_OVERRIDE",
         allowlist_env="AGY_BRIDGE_ALLOWED_HOMES",
         label="home",

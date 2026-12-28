@@ -23,7 +23,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 
 from ..client import AsyncAntigravity
 from ..errors import AntigravityError, AuthenticationError, EmptyResponseError, classify_result_error
-from ..types import ResultEvent, TextDeltaEvent, ToolCallEvent, ToolResultEvent
+from ..types import DEFAULT_MODELS, ResultEvent, TextDeltaEvent, ToolCallEvent, ToolResultEvent
 from .jobs import create_job, get_job
 from .models import (
     ChatCompletionRequest,
@@ -77,6 +77,7 @@ logger = logging.getLogger("antigravity.bridge.routes")
 router = APIRouter()
 
 DISCONNECT_POLL_INTERVAL = float(os.environ.get("AGY_BRIDGE_DISCONNECT_POLL", "0.25"))
+SSE_KEEPALIVE_INTERVAL = 15.0
 _client: Optional[AsyncAntigravity] = None
 
 
@@ -182,7 +183,8 @@ async def _prepare_session_turn(
             rotated_cid_holder=rotated_cid_holder,
         )
         if rotated_cid_holder:
-            rotated_home = cfg.get("home") or _cid_homes.pop(rotated_cid_holder[0], None)
+            cid_home = _cid_homes.pop(rotated_cid_holder[0], None)
+            rotated_home = cfg.get("home") or cid_home
             rotated_snapshot = dict(_session_map)
         turn_history_hashes = None if ephemeral else _compute_message_hashes(req)
         created_temp_cwd = False
@@ -207,14 +209,7 @@ async def _prepare_session_turn(
     )
 
 
-_DEFAULT_MODELS = [
-    "gemini-helium-high",
-    "gemini-helium-medium",
-    "gemini-helium-low",
-    "gemini-4-hydrogen-high",
-    "gemini-4-hydrogen-medium",
-    "gemini-4-hydrogen-low",
-]
+_DEFAULT_MODELS = list(DEFAULT_MODELS)
 
 _models_cache_ts: float = 0.0
 _models_cache_list: List[str] = []
@@ -309,6 +304,8 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     model = clean_model_name(req.model, available_models=available_models)
     headers = dict(request.headers)
     session_key = resolve_session_key(req, headers)
+    if req.stream:
+        validate_request_images(req)
     session_lock = _get_session_lock(session_key)
     chat_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     image_dir_holder: List[str] = []
@@ -319,7 +316,6 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     )
 
     if req.stream:
-        validate_request_images(req)
         created_ts = int(time.time())
         include_usage = bool(req.stream_options and req.stream_options.include_usage)
 
@@ -347,6 +343,13 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     effective_home,
                     created_temp_cwd,
                 ) = await _prepare_session_turn(req, headers, session_key, image_dir_holder)
+                logger.info(
+                    "SSE turn start: session=%s conv=%s ephemeral=%s model=%s",
+                    session_key,
+                    active_conv_id,
+                    ephemeral,
+                    model,
+                )
 
                 yield format_sse_chunk(chunk_id=chat_id, model=req.model, role="assistant", created=created_ts)
                 async with get_concurrency_semaphore():
@@ -364,11 +367,16 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     next_event_task: Optional[asyncio.Task[Any]] = None
                     try:
                         while True:
-                            next_event_task = asyncio.create_task(stream_gen.__anext__())
+                            if next_event_task is None:
+                                next_event_task = asyncio.create_task(stream_gen.__anext__())
                             done, _ = await asyncio.wait(
                                 {next_event_task, disconnect_task},
+                                timeout=SSE_KEEPALIVE_INTERVAL,
                                 return_when=asyncio.FIRST_COMPLETED,
                             )
+                            if not done:
+                                yield ": keepalive\n\n"
+                                continue
                             if disconnect_task in done and next_event_task not in done:
                                 next_event_task.cancel()
                                 with suppress(asyncio.CancelledError, StopAsyncIteration):
@@ -448,7 +456,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                         conversation_id=created_conv_id,
                                     )
                                 commit_cid = created_conv_id if not active_conv_id else None
-                                await _commit_session_turn(
+                                committed = await _commit_session_turn(
                                     session_key,
                                     commit_cid,
                                     req=req,
@@ -458,6 +466,12 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                     history_hashes=turn_history_hashes,
                                     effective_home=effective_home,
                                 )
+                                u_in, u_out, u_total = compute_usage_delta(
+                                    None if (ephemeral or not committed) else (created_conv_id or active_conv_id),
+                                    event.usage.input_tokens,
+                                    event.usage.output_tokens,
+                                    event.usage.total_tokens,
+                                )
                                 yield format_sse_chunk(
                                     chunk_id=chat_id,
                                     model=req.model,
@@ -465,12 +479,6 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                     created=created_ts,
                                 )
                                 if include_usage:
-                                    u_in, u_out, u_total = compute_usage_delta(
-                                        None if ephemeral else (created_conv_id or active_conv_id),
-                                        event.usage.input_tokens,
-                                        event.usage.output_tokens,
-                                        event.usage.total_tokens,
-                                    )
                                     yield format_sse_usage_chunk(
                                         chunk_id=chat_id,
                                         model=req.model,
@@ -518,15 +526,15 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     )
                     yield format_sse_done()
             finally:
-                if ephemeral and created_conv_id:
-                    with suppress(Exception):
-                        await asyncio.to_thread(purge_conversation_artifacts, created_conv_id, effective_home)
-                cleanup_image_dir(image_dir_holder)
                 if created_temp_cwd:
                     cleanup_session_workdir(session_key)
                 if lock_acquired:
                     session_lock.release()
                 cleanup_session_lock(session_key)
+                cleanup_image_dir(image_dir_holder)
+                if ephemeral and created_conv_id:
+                    with suppress(Exception):
+                        await asyncio.to_thread(purge_conversation_artifacts, created_conv_id, effective_home)
 
         return StreamingResponse(
             event_generator(),
@@ -592,8 +600,9 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
             logger.warning("Empty non-streaming response from agy for session %s (model=%s)", session_key, model)
             raise EmptyResponseError("Empty response from agy", conversation_id=resp.conversation_id or None)
 
+        committed = True
         if resp.conversation_id and not ephemeral:
-            await _commit_session_turn(
+            committed = await _commit_session_turn(
                 session_key,
                 resp.conversation_id,
                 req=req,
@@ -603,6 +612,12 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                 history_hashes=turn_history_hashes,
                 effective_home=effective_home,
             )
+        u_in, u_out, u_total = compute_usage_delta(
+            None if (ephemeral or not committed) else (resp.conversation_id or active_conv_id),
+            resp.usage.input_tokens,
+            resp.usage.output_tokens,
+            resp.usage.total_tokens,
+        )
     finally:
         cleanup_image_dir(image_dir_holder)
         if created_temp_cwd:
@@ -612,13 +627,6 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
 
     if resp.conversation_id and ephemeral:
         await asyncio.to_thread(purge_conversation_artifacts, resp.conversation_id, effective_home)
-
-    u_in, u_out, u_total = compute_usage_delta(
-        None if ephemeral else (resp.conversation_id or active_conv_id),
-        resp.usage.input_tokens,
-        resp.usage.output_tokens,
-        resp.usage.total_tokens,
-    )
 
     parsed_calls = parse_tool_calls(resp.text) if allow_tool_calls else None
     if parsed_calls:
@@ -649,7 +657,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
 @router.get("/v1/conversations")
 async def list_conversations():
     """List active mapped conversations."""
-    return {"sessions": _session_map}
+    return {"sessions": dict(_session_map)}
 
 
 @router.post("/v1/conversations/reset")
@@ -689,7 +697,8 @@ async def delete_conversation(session_key: str):
                 _session_history_hashes.pop(session_key, None)
                 _session_last_used.pop(session_key, None)
                 cfg = _session_configs.pop(session_key, None) or {}
-                home = cfg.get("home") or (_cid_homes.pop(cid, None) if cid else None)
+                cid_home = _cid_homes.pop(cid, None) if cid else None
+                home = cfg.get("home") or cid_home
                 if cid is not None:
                     _cid_usage.pop(cid, None)
                     _cid_turns.pop(cid, None)

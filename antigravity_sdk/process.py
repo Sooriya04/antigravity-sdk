@@ -382,7 +382,7 @@ async def run_agy_stream(
 
             if event_type == "init":
                 valid_events += 1
-                init_info = data.get("init", {})
+                init_info = data.get("init") or {}
                 yield InitEvent(
                     event_type="init",
                     conversation_id=current_conv_id,
@@ -394,7 +394,7 @@ async def run_agy_stream(
 
             elif event_type == "step_update":
                 valid_events += 1
-                update = data.get("step_update", {})
+                update = data.get("step_update") or {}
                 step_type = update.get("step_type")
                 state = update.get("state")
                 step_idx = update.get("step_index", 0)
@@ -415,7 +415,7 @@ async def run_agy_stream(
 
                 elif step_type == "tool":
                     tool_name = update.get("tool_name", "")
-                    tool_info = update.get("tool_info", {})
+                    tool_info = update.get("tool_info") or {}
 
                     if state == "ACTIVE":
                         yield ToolCallEvent(
@@ -439,7 +439,7 @@ async def run_agy_stream(
 
             elif event_type == "result":
                 valid_events += 1
-                res = data.get("result", {})
+                res = data.get("result") or {}
                 res_conv_id = res.get("conversation_id") or current_conv_id
                 yield ResultEvent(
                     event_type="result",

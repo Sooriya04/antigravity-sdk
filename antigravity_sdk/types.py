@@ -4,6 +4,16 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 
+DEFAULT_MODELS: tuple[str, ...] = (
+    "gemini-helium-high",
+    "gemini-helium-medium",
+    "gemini-helium-low",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-low",
+)
+
+
 @dataclass
 class Usage:
     input_tokens: int = 0

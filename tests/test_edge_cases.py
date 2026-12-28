@@ -474,3 +474,299 @@ def test_job_callback_rejects_http_redirects():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_streaming_tracks_usage_and_turns_without_include_usage():
+    import json
+    from unittest.mock import MagicMock, patch
+    from fastapi.testclient import TestClient
+    from antigravity_sdk.bridge import sessions
+    from antigravity_sdk.bridge.app import app
+    from antigravity_sdk.types import ResultEvent, TextDeltaEvent, Usage
+
+    sessions._session_map.clear()
+    sessions._system_hashes.clear()
+    sessions._session_history_hashes.clear()
+    sessions._cid_usage.clear()
+    sessions._cid_turns.clear()
+
+    turn_usage = [
+        Usage(input_tokens=100, output_tokens=20, total_tokens=120),
+        Usage(input_tokens=300, output_tokens=50, total_tokens=350),
+    ]
+    idx = 0
+
+    async def fake_stream(**kwargs):
+        nonlocal idx
+        u = turn_usage[idx]
+        idx += 1
+        yield TextDeltaEvent(event_type="text_delta", conversation_id="cid-stream-track", text="ok")
+        yield ResultEvent(event_type="result", conversation_id="cid-stream-track", status="SUCCESS", usage=u)
+
+    mock_client = MagicMock()
+    mock_client.stream_events = fake_stream
+
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
+        client = TestClient(app)
+        # Turn 1: stream WITHOUT include_usage
+        r1 = client.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "stream-track"},
+            json={"model": "gemini-helium-low", "stream": True, "messages": [{"role": "user", "content": "1"}]},
+        )
+        assert r1.status_code == 200
+        assert sessions._cid_turns["cid-stream-track"] == 1
+        assert sessions._cid_usage["cid-stream-track"] == (100, 20, 120)
+
+        # Turn 2: stream WITH include_usage -> must report delta, not cumulative
+        r2 = client.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "stream-track"},
+            json={
+                "model": "gemini-helium-low",
+                "stream": True,
+                "stream_options": {"include_usage": True},
+                "messages": [
+                    {"role": "user", "content": "1"},
+                    {"role": "assistant", "content": "ok"},
+                    {"role": "user", "content": "2"},
+                ],
+            },
+        )
+        assert r2.status_code == 200
+        usage_payloads = [
+            json.loads(line[len("data: "):])["usage"]
+            for line in r2.text.splitlines()
+            if line.startswith("data: ") and line != "data: [DONE]" and '"usage"' in line
+        ]
+        assert usage_payloads == [{"prompt_tokens": 200, "completion_tokens": 30, "total_tokens": 230}]
+        assert sessions._cid_turns["cid-stream-track"] == 2
+
+
+def test_reset_during_non_streaming_chat_does_not_repopulate_cid_usage():
+    import asyncio
+    from unittest.mock import patch
+    import httpx
+    from antigravity_sdk.bridge import sessions
+    from antigravity_sdk.bridge.app import app
+    from antigravity_sdk.types import ChatResponse, Usage
+
+    sessions._session_map.clear()
+    sessions._cid_usage.clear()
+    sessions._cid_turns.clear()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowClient:
+        async def chat(self, **kwargs):
+            entered.set()
+            await release.wait()
+            return ChatResponse(
+                text="done",
+                conversation_id="cid-stale-usage",
+                usage=Usage(input_tokens=50, output_tokens=10, total_tokens=60),
+            )
+
+    async def _run():
+        with patch("antigravity_sdk.bridge.routes.get_client", return_value=SlowClient()), patch(
+            "antigravity_sdk.bridge.routes.purge_conversation_artifacts"
+        ):
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as hc:
+                req = asyncio.create_task(
+                    hc.post(
+                        "/v1/chat/completions",
+                        headers={"x-session-id": "reset-usage-race"},
+                        json={"model": "gemini-helium-low", "messages": [{"role": "user", "content": "hi"}]},
+                    )
+                )
+                await entered.wait()
+                await hc.post("/v1/conversations/reset", json={})
+                release.set()
+                res = await req
+                assert res.status_code == 200
+
+    asyncio.run(_run())
+    assert "cid-stale-usage" not in sessions._cid_usage
+    assert "cid-stale-usage" not in sessions._cid_turns
+
+
+def test_load_session_map_ignores_non_dict_json(tmp_path, monkeypatch):
+    from antigravity_sdk.bridge import sessions
+
+    bad_file = tmp_path / "sessions.json"
+    monkeypatch.setattr(sessions, "SESSION_FILE", str(bad_file))
+    for payload in ("[]", "null", '"hello"', "42"):
+        bad_file.write_text(payload, encoding="utf-8")
+        assert sessions.load_session_map() == {}
+
+
+def test_create_job_rejects_non_string_fields_with_400():
+    from fastapi import HTTPException
+    import pytest
+    from antigravity_sdk.bridge import jobs
+
+    jobs.set_accepting_jobs(True)
+    for bad_body in (
+        {"prompt": 123},
+        {"prompt": "hi", "model": 123},
+        {"prompt": "hi", "cwd": 123},
+        {"prompt": "hi", "home": 123},
+        {"prompt": "hi", "callback_url": 123},
+    ):
+        with pytest.raises(HTTPException) as exc:
+            jobs.create_job(bad_body, lambda: None)  # type: ignore[arg-type]
+        assert exc.value.status_code == 400
+
+
+def test_delete_conversation_pops_cid_homes_when_cfg_home_present(tmp_path):
+    from fastapi.testclient import TestClient
+    from unittest.mock import patch
+    from antigravity_sdk.bridge import sessions
+    from antigravity_sdk.bridge.app import app
+
+    sessions.touch_session("cfg-home-del", "cid-cfg-home", home=str(tmp_path))
+    assert "cid-cfg-home" in sessions._cid_homes
+    with patch("antigravity_sdk.bridge.routes.save_session_map"), patch(
+        "antigravity_sdk.bridge.routes.purge_conversation_artifacts"
+    ):
+        res = TestClient(app).delete("/v1/conversations/cfg-home-del")
+    assert res.status_code == 200
+    assert "cid-cfg-home" not in sessions._cid_homes
+
+
+def test_streaming_invalid_image_does_not_leak_session_lock():
+    from fastapi.testclient import TestClient
+    from antigravity_sdk.bridge import sessions
+    from antigravity_sdk.bridge.app import app
+
+    sessions._session_locks.clear()
+    res = TestClient(app).post(
+        "/v1/chat/completions",
+        headers={"x-session-id": "bad-img-lock"},
+        json={
+            "model": "gemini-helium-low",
+            "stream": True,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": "data:image/png;base64,!!!invalid!!!"}},
+                    ],
+                }
+            ],
+        },
+    )
+    assert res.status_code == 400
+    assert "bad-img-lock" not in sessions._session_locks
+
+
+def test_lifespan_logs_generated_api_key(monkeypatch, caplog):
+    import asyncio
+    import importlib
+    import logging
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from antigravity_sdk.bridge import jobs
+    from antigravity_sdk.bridge.app import _GENERATED_API_KEY, app, lifespan
+
+    monkeypatch.delenv("AGY_BRIDGE_NO_AUTH", raising=False)
+    monkeypatch.delenv("AGY_BRIDGE_API_KEY", raising=False)
+    bridge_app = importlib.import_module("antigravity_sdk.bridge.app")
+    mock_client = MagicMock()
+    mock_client.list_models = AsyncMock(return_value=["gemini-helium-high"])
+
+    async def _run():
+        with patch.object(bridge_app, "get_client", return_value=mock_client):
+            async with lifespan(app):
+                pass
+
+    try:
+        with caplog.at_level(logging.WARNING, logger="antigravity.bridge.app"):
+            asyncio.run(_run())
+    finally:
+        jobs.set_accepting_jobs(True)
+
+    assert any(_GENERATED_API_KEY in rec.message for rec in caplog.records)
+
+
+def test_run_agy_stream_handles_null_payload_objects(tmp_path):
+    import asyncio
+    import stat
+    import sys
+    from antigravity_sdk.process import run_agy_stream
+    from antigravity_sdk.types import InitEvent, ResultEvent
+
+    script = tmp_path / "fake_agy_nulls.py"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "_ = sys.stdin.readline()\n"
+        'print(json.dumps({"event": "init", "conversation_id": "c1", "init": None}), flush=True)\n'
+        'print(json.dumps({"event": "step_update", "step_update": None}), flush=True)\n'
+        'print(json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "ACTIVE", "tool_name": "t", "tool_info": None}}), flush=True)\n'
+        'print(json.dumps({"event": "result", "result": None}), flush=True)\n',
+        encoding="utf-8",
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+    async def _run():
+        return [ev async for ev in run_agy_stream("hi", agy_path=str(script))]
+
+    events = asyncio.run(_run())
+    assert isinstance(events[0], InitEvent)
+    assert isinstance(events[-1], ResultEvent)
+
+
+def test_list_conversations_returns_snapshot_copy():
+    import asyncio
+    from antigravity_sdk.bridge import routes, sessions
+
+    sessions._session_map.clear()
+    sessions._session_map["s1"] = "c1"
+    res = asyncio.run(routes.list_conversations())
+    assert res["sessions"] == {"s1": "c1"}
+    assert res["sessions"] is not sessions._session_map
+    sessions._session_map.clear()
+
+
+def test_sse_releases_session_lock_before_purge_and_emits_keepalive(monkeypatch):
+    import asyncio
+    from unittest.mock import MagicMock, patch
+    from fastapi.testclient import TestClient
+    from antigravity_sdk.bridge import routes, sessions
+    from antigravity_sdk.bridge.app import app
+    from antigravity_sdk.types import ResultEvent, TextDeltaEvent, Usage
+
+    monkeypatch.setattr(routes, "SSE_KEEPALIVE_INTERVAL", 0.02)
+    purge_lock_state = []
+
+    def check_purge(cid, home=None):
+        lock = sessions._session_locks.get("keepalive-sess")
+        purge_lock_state.append(lock.locked() if lock is not None else False)
+
+    async def fake_stream(**kwargs):
+        await asyncio.sleep(0.06)
+        yield TextDeltaEvent(event_type="text_delta", conversation_id="cid-ephem-ka", text="hi")
+        yield ResultEvent(event_type="result", conversation_id="cid-ephem-ka", status="SUCCESS", usage=Usage())
+
+    mock_client = MagicMock()
+    mock_client.stream_events = fake_stream
+
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
+        "antigravity_sdk.bridge.routes.purge_conversation_artifacts", side_effect=check_purge
+    ):
+        client = TestClient(app)
+        res = client.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "keepalive-sess"},
+            json={
+                "model": "gemini-helium-low",
+                "stream": True,
+                "tools": [{"type": "function", "function": {"name": "noop", "parameters": {"type": "object"}}}],
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+
+    assert res.status_code == 200
+    assert ": keepalive\n\n" in res.text
+    assert purge_lock_state == [False]
