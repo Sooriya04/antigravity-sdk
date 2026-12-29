@@ -260,3 +260,102 @@ def test_session_rotates_on_max_turns_and_max_input_tokens(monkeypatch):
     assert conv2 is None
     assert rotated2 == ["cid-old-tokens"]
     assert "rot-tokens" not in sessions._session_map
+
+
+def test_flattened_prompt_trims_oldest_messages_and_preserves_tools_system_latest(monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setenv("AGY_BRIDGE_MAX_PROMPT_CHARS", "1200")
+    sys_msg = ChatMessage(role="system", content="You are a precise assistant.")
+    old1 = ChatMessage(role="user", content="OLD_MSG_1 " + ("a" * 500))
+    old2 = ChatMessage(role="assistant", content="OLD_MSG_2 " + ("b" * 500))
+    recent = ChatMessage(role="assistant", content="RECENT_REPLY_OK")
+    latest = ChatMessage(role="user", content="LATEST_USER_TURN_MUST_SURVIVE")
+
+    req = ChatCompletionRequest(
+        model="gemini-helium-low",
+        tools=SAMPLE_TOOLS,
+        messages=[sys_msg, old1, old2, recent, latest],
+    )
+    with caplog.at_level(logging.WARNING, logger="antigravity.bridge.prompting"):
+        prompt, conv_id, _, ephemeral, _ = extract_prompt_and_conversation(
+            req, {"x-session-id": "trim-sess"}
+        )
+
+    assert conv_id is None
+    assert ephemeral is True
+    assert "[EXTERNAL TOOLS — IMPORTANT]" in prompt
+    assert "System: You are a precise assistant." in prompt
+    assert "OLD_MSG_1" not in prompt
+    assert "OLD_MSG_2" not in prompt
+    assert "[... 2 earlier messages omitted to fit prompt budget ...]" in prompt
+    assert "Assistant: RECENT_REPLY_OK" in prompt
+    assert prompt.endswith("User: LATEST_USER_TURN_MUST_SURVIVE")
+    assert len(prompt) <= 1200
+    assert any("trim-sess" in r.message and "dropped 2 earlier messages" in r.message for r in caplog.records)
+
+
+def test_flattened_prompt_within_budget_untouched(monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setenv("AGY_BRIDGE_MAX_PROMPT_CHARS", "50000")
+    req = ChatCompletionRequest(
+        model="gemini-helium-low",
+        tools=SAMPLE_TOOLS,
+        messages=[
+            ChatMessage(role="system", content="Sys rule."),
+            ChatMessage(role="user", content="Turn 1"),
+            ChatMessage(role="assistant", content="Reply 1"),
+            ChatMessage(role="user", content="Turn 2"),
+        ],
+    )
+    with caplog.at_level(logging.WARNING, logger="antigravity.bridge.prompting"):
+        prompt, _, _, _, _ = extract_prompt_and_conversation(req, {"x-session-id": "ok-sess"})
+
+    assert "omitted to fit prompt budget" not in prompt
+    assert "User: Turn 1" in prompt
+    assert "Assistant: Reply 1" in prompt
+    assert "User: Turn 2" in prompt
+    assert not any("Trimmed flattened prompt" in r.message for r in caplog.records)
+
+
+def test_flattened_prompt_trim_disabled_when_zero(monkeypatch):
+    monkeypatch.setenv("AGY_BRIDGE_MAX_PROMPT_CHARS", "0")
+    big = "x" * 2000
+    req = ChatCompletionRequest(
+        model="gemini-helium-low",
+        tools=SAMPLE_TOOLS,
+        messages=[
+            ChatMessage(role="system", content="Sys."),
+            ChatMessage(role="user", content=f"OLD_{big}"),
+            ChatMessage(role="user", content="LATEST"),
+        ],
+    )
+    prompt, _, _, _, _ = extract_prompt_and_conversation(req, {"x-session-id": "no-trim"})
+    assert "omitted to fit prompt budget" not in prompt
+    assert f"OLD_{big}" in prompt
+    assert "User: LATEST" in prompt
+
+
+def test_flattened_prompt_never_drops_latest_even_when_over_budget(monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setenv("AGY_BRIDGE_MAX_PROMPT_CHARS", "100")
+    req = ChatCompletionRequest(
+        model="gemini-helium-low",
+        tools=SAMPLE_TOOLS,
+        messages=[
+            ChatMessage(role="system", content="Sys rules here."),
+            ChatMessage(role="user", content="EARLY_DROP_ME"),
+            ChatMessage(role="user", content="FINAL_MUST_KEEP"),
+        ],
+    )
+    with caplog.at_level(logging.WARNING, logger="antigravity.bridge.prompting"):
+        prompt, _, _, _, _ = extract_prompt_and_conversation(req, {"x-session-id": "tiny-budget"})
+
+    assert "[EXTERNAL TOOLS — IMPORTANT]" in prompt
+    assert "System: Sys rules here." in prompt
+    assert "EARLY_DROP_ME" not in prompt
+    assert "[... 1 earlier message omitted to fit prompt budget ...]" in prompt
+    assert prompt.endswith("User: FINAL_MUST_KEEP")
+    assert any("dropped 1 earlier message" in r.message for r in caplog.records)

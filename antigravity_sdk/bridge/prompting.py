@@ -15,6 +15,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -27,6 +28,8 @@ from fastapi import HTTPException
 from ..errors import UnsupportedParameterError
 from .models import ChatCompletionRequest, ChatMessage
 from .sessions import _cid_turns, _cid_usage, _session_history_hashes, _session_map, _system_hashes, should_rotate_session
+
+logger = logging.getLogger("antigravity.bridge.prompting")
 
 _KNOWN_MODEL_PREFIXES = ("antigravity-bridge/", "antigravity/", "ag/")
 _MODEL_ALIASES = {
@@ -53,6 +56,81 @@ _DATA_IMAGE_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _MAX_IMAGE_BYTES = 20 * 1024 * 1024
+_DEFAULT_MAX_PROMPT_CHARS = 100_000
+
+
+def _get_max_prompt_chars() -> int:
+    raw = os.environ.get("AGY_BRIDGE_MAX_PROMPT_CHARS")
+    if raw is None or not raw.strip():
+        return _DEFAULT_MAX_PROMPT_CHARS
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("Invalid AGY_BRIDGE_MAX_PROMPT_CHARS=%r, using default %d", raw, _DEFAULT_MAX_PROMPT_CHARS)
+        return _DEFAULT_MAX_PROMPT_CHARS
+
+
+def _trim_flattened_prompt(
+    prefix_parts: List[str],
+    messages: List[ChatMessage],
+    formatted_msgs: List[str],
+    session_key: str,
+) -> str:
+    """Join flattened prompt parts, dropping oldest non-system messages to stay within budget."""
+    full_prompt = "\n".join(prefix_parts + formatted_msgs)
+    max_chars = _get_max_prompt_chars()
+    if max_chars <= 0 or len(full_prompt) <= max_chars:
+        return full_prompt
+
+    # Keep leading system messages intact; always keep messages[-1] in body_parts.
+    lead_end = 0
+    while lead_end < len(messages) - 1 and messages[lead_end].role.lower() == "system":
+        lead_end += 1
+
+    fixed_prefix = prefix_parts + formatted_msgs[:lead_end]
+    body_parts = formatted_msgs[lead_end:]
+    fixed_chars = sum(len(p) + 1 for p in fixed_prefix)
+
+    kept_tail = [body_parts[-1]]
+    tail_chars = len(body_parts[-1])
+    for i in range(len(body_parts) - 2, -1, -1):
+        candidate_tail_chars = tail_chars + 1 + len(body_parts[i])
+        dropped = i
+        marker_chars = (
+            len(f"[... {dropped} earlier {'message' if dropped == 1 else 'messages'} omitted to fit prompt budget ...]") + 1
+            if dropped > 0
+            else 0
+        )
+        if fixed_chars + marker_chars + candidate_tail_chars <= max_chars:
+            kept_tail.append(body_parts[i])
+            tail_chars = candidate_tail_chars
+        else:
+            break
+
+    kept_tail.reverse()
+    dropped = len(body_parts) - len(kept_tail)
+    if dropped > 0:
+        word = "message" if dropped == 1 else "messages"
+        marker = f"[... {dropped} earlier {word} omitted to fit prompt budget ...]"
+        trimmed = "\n".join(fixed_prefix + [marker] + kept_tail)
+        logger.warning(
+            "Trimmed flattened prompt for session %s: %d -> %d chars (dropped %d earlier %s, budget=%d)",
+            session_key,
+            len(full_prompt),
+            len(trimmed),
+            dropped,
+            word,
+            max_chars,
+        )
+        return trimmed
+
+    logger.warning(
+        "Flattened prompt for session %s exceeds budget (%d > %d chars) with no earlier messages to drop",
+        session_key,
+        len(full_prompt),
+        max_chars,
+    )
+    return full_prompt
 
 
 def cleanup_image_dir(image_dir_holder: Optional[List[str]]) -> None:
@@ -466,9 +544,8 @@ def extract_prompt_and_conversation(
                     else extract_content_text(req.messages[0].content)
                 )
             else:
-                for msg in req.messages:
-                    parts.append(_format_message_text(msg, image_dir_holder))
-                prompt = "\n".join(parts)
+                formatted_msgs = [_format_message_text(msg, image_dir_holder) for msg in req.messages]
+                prompt = _trim_flattened_prompt(parts, req.messages, formatted_msgs, resolved_key)
     except BaseException:
         cleanup_image_dir(image_dir_holder)
         raise
