@@ -46,24 +46,21 @@ agy-sdk serve --host 127.0.0.1 --port 18790 --home ~/.antigravity-bridge
 2. Header `x-session-id`
 3. Header `session-id`
 4. Body field `session_id`
-5. Body field `prompt_cache_key`
-6. Body field `user`
 
-If none are provided, an isolated per-request key (`auto_<hex>`) is generated. Switching `model`, `cwd`, `effort`, `home`, or `system` prompt on an active session automatically rotates to a fresh `agy` conversation.
+If none are provided, an isolated per-request key (`auto_<hex>`) is generated and its `agy` conversation artifacts are purged after the turn finishes. Switching `model`, `cwd`, `effort`, `home`, or `system` prompt—or editing earlier message history—on an active session automatically rotates to a fresh `agy` conversation.
 
-### Bridge-Specific Request Fields
-In addition to standard OpenAI fields (`model`, `messages`, `stream`, `stream_options.include_usage`, `user`), `POST /v1/chat/completions` accepts:
+### Bridge-Specific Request Fields & Tools Passthrough
+In addition to standard OpenAI fields (`model`, `messages`, `stream`, `stream_options.include_usage`, `tools`, `tool_choice`), `POST /v1/chat/completions` accepts:
 - `session_id` (`str`) — Explicit session affinity key
-- `prompt_cache_key` (`str`) — Alternate session affinity key
 - `effort` (`str`) — Reasoning effort passed to `agy --effort`
-- `cwd` (`str`) — Working directory passed to `agy`
-- `home` (`str`) — Per-request isolated home directory
+- `cwd` (`str`) — Working directory passed to `agy` (requires `AGY_BRIDGE_ALLOW_CWD_OVERRIDE=1`)
+- `home` (`str`) — Per-request isolated home directory (requires `AGY_BRIDGE_ALLOW_HOME_OVERRIDE=1`)
 
-By default, unsupported OpenAI sampling/tool fields (`temperature`, `max_tokens`, `tools`, `tool_choice`, etc.) are tolerated and ignored. Set `AGY_BRIDGE_STRICT_PARAMS=1` to reject them with HTTP `400` (`unsupported_parameter`).
+When `tools` are provided, the bridge switches `agy` to read-only `mode="plan"` (`dangerously_skip_permissions=False`) and translates structured `<tool_calls>` JSON into standard OpenAI `tool_calls` responses. Unsupported OpenAI sampling parameters (`temperature`, `max_tokens`, `top_p`, etc.) are tolerated and ignored unless `AGY_BRIDGE_STRICT_PARAMS=1` is set (which rejects them with HTTP `400` `unsupported_parameter`).
 
 ### Model Aliases & Prefixes
 - Known prefixes stripped automatically: `antigravity-bridge/`, `antigravity/`, `ag/`
-- Alias: `auto` → `gemini-4-hydrogen-high`
+- Alias: `auto` → first available model from `agy models` (falling back to `gemini-4-hydrogen-high`)
 
 ---
 
@@ -75,10 +72,20 @@ By default, unsupported OpenAI sampling/tool fields (`temperature`, `max_tokens`
 | `AGY_BRIDGE_SESSION_FILE` | `~/.antigravity-sdk/bridge_sessions.json` | Session-to-conversation persistence file |
 | `AGY_BRIDGE_SESSION_TTL` | `86400` | Idle session expiry in seconds |
 | `AGY_BRIDGE_MAX_SESSIONS` | `100` | Max cached sessions before LRU eviction |
+| `AGY_BRIDGE_MAX_SESSION_TURNS` | `40` | Max turns per conversation before automatic rotation |
+| `AGY_BRIDGE_MAX_SESSION_INPUT_TOKENS` | `200000` | Max cumulative input tokens before automatic rotation |
+| `AGY_BRIDGE_MAX_PROMPT_CHARS` | `100000` | Max chars for flattened multi-turn prompts before dropping oldest non-system messages (`0` disables) |
+| `AGY_BRIDGE_MAX_CONCURRENT` | `4` | Max concurrent `agy` turns |
+| `AGY_BRIDGE_MODELS_TTL` | `300` | Model list cache TTL in seconds |
 | `AGY_BRIDGE_STRICT_PARAMS` | `false` | Set `1`/`true`/`yes` to reject unsupported OpenAI params with `400` |
 | `AGY_BRIDGE_API_KEY` | *(auto-generated)* | Bearer token required on `/v1/*` routes (unless `--no-auth` / `AGY_BRIDGE_NO_AUTH=1`) |
+| `AGY_BRIDGE_ALLOWED_HOSTS` | *(localhost/127.0.0.1/::1)* | Comma-separated extra allowed `Host` headers |
+| `AGY_BRIDGE_CORS_ORIGINS` | *(disabled)* | Comma-separated allowed CORS origins (requests with `Origin` return `403` when unset) |
+| `AGY_BRIDGE_ALLOW_CWD_OVERRIDE` | `false` | Allow per-request `cwd` overrides |
+| `AGY_BRIDGE_ALLOWED_CWDS` | *(unset)* | Comma-separated root allowlist for `cwd` overrides |
+| `AGY_BRIDGE_ALLOW_HOME_OVERRIDE` | `false` | Allow per-request `home` overrides |
+| `AGY_BRIDGE_ALLOWED_HOMES` | *(unset)* | Comma-separated root allowlist for `home` overrides |
 | `AGY_BRIDGE_SKIP_PERMISSIONS` | `false` | Pass `--dangerously-skip-permissions` to `agy` (**cosmetic in headless mode**: `agy` still runs tools in `cwd` even when `false`) |
-| `AGY_BRIDGE_CORS_ORIGINS` | `*` | Comma-separated allowed CORS origins |
 | `AGY_BRIDGE_JOB_TTL` | `3600` | Completed `/v1/jobs` retention in seconds |
 | `AGY_BRIDGE_MAX_JOBS` | `200` | Max completed jobs retained in memory |
 | `AGY_BRIDGE_SHUTDOWN_GRACE` | `5.0` | Seconds to wait for running jobs during shutdown |

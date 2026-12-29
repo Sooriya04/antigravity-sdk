@@ -206,7 +206,12 @@ def build_agy_env(home: Optional[str] = None) -> Optional[Dict[str, str]]:
     if not home:
         return None
     resolved = os.path.abspath(os.path.expanduser(home))
-    os.makedirs(resolved, exist_ok=True)
+    try:
+        os.makedirs(resolved, exist_ok=True)
+    except OSError as exc:
+        raise InvalidConfigurationError(
+            f"Cannot initialize isolated AGY home directory '{resolved}': {exc}"
+        ) from exc
     env = os.environ.copy()
     env["HOME"] = resolved
     if os.name == "nt":

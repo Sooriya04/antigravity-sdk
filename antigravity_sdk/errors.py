@@ -11,6 +11,7 @@ Classes:
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, Optional, Sequence
 
 
@@ -263,18 +264,19 @@ _AUTH_ERROR_TOKENS = (
     "not logged in",
     "not signed in",
     "please sign in",
+    "please login",
+    "please log in",
     "sign in",
-    "login",
     "invalid api key",
     "unauthenticated",
-    "401",
 )
+_HTTP_401_RE = re.compile(r"\b401\b")
 
 
 def is_auth_error_text(text: str) -> bool:
     """Return True when CLI output or error text indicates an unauthenticated session."""
     lower = text.lower()
-    return any(tok in lower for tok in _AUTH_ERROR_TOKENS)
+    return any(tok in lower for tok in _AUTH_ERROR_TOKENS) or bool(_HTTP_401_RE.search(lower))
 
 
 def classify_result_error(

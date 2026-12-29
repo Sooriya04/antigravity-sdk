@@ -18,9 +18,8 @@ import os
 import secrets
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -83,17 +82,6 @@ def _get_allowed_origins() -> list[str]:
     ]
 
 
-_cors_origins = _get_allowed_origins()
-
-if _cors_origins:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=_cors_origins,
-        allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-
 _GENERATED_API_KEY = secrets.token_urlsafe(32)
 _DEFAULT_ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "testserver"}
 
@@ -133,8 +121,9 @@ async def security_and_auth_middleware(request: Request, call_next):
             )
 
     origin = request.headers.get("Origin")
+    allowed_origins = _get_allowed_origins()
+    cors_allow_origin: str | None = None
     if origin is not None:
-        allowed_origins = _get_allowed_origins()
         if not allowed_origins or ("*" not in allowed_origins and origin not in allowed_origins):
             return JSONResponse(
                 status_code=403,
@@ -146,6 +135,20 @@ async def security_and_auth_middleware(request: Request, call_next):
                     }
                 },
             )
+        cors_allow_origin = "*" if "*" in allowed_origins else origin
+
+    if request.method == "OPTIONS" and cors_allow_origin is not None and "access-control-request-method" in {
+        k.lower() for k in request.headers
+    }:
+        req_headers = request.headers.get("Access-Control-Request-Headers", "*")
+        preflight_headers = {
+            "Access-Control-Allow-Origin": cors_allow_origin,
+            "Access-Control-Allow-Methods": "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT",
+            "Access-Control-Allow-Headers": req_headers,
+        }
+        if cors_allow_origin != "*":
+            preflight_headers["Vary"] = "Origin"
+        return Response(status_code=200, headers=preflight_headers)
 
     if request.method == "POST":
         ct = request.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
@@ -177,7 +180,14 @@ async def security_and_auth_middleware(request: Request, call_next):
                     }
                 },
             )
-    return await call_next(request)
+    response = await call_next(request)
+    if cors_allow_origin is not None:
+        response.headers["Access-Control-Allow-Origin"] = cors_allow_origin
+        if cors_allow_origin != "*":
+            existing_vary = response.headers.get("Vary", "")
+            if "origin" not in existing_vary.lower():
+                response.headers["Vary"] = f"{existing_vary}, Origin" if existing_vary else "Origin"
+    return response
 
 
 app.include_router(router)

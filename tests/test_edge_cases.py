@@ -770,3 +770,347 @@ def test_sse_releases_session_lock_before_purge_and_emits_keepalive(monkeypatch)
     assert res.status_code == 200
     assert ": keepalive\n\n" in res.text
     assert purge_lock_state == [False]
+
+
+def test_sse_stream_without_result_event_completes_and_emits_done():
+    from unittest.mock import MagicMock, patch
+    from fastapi.testclient import TestClient
+    from antigravity_sdk.bridge import sessions
+    from antigravity_sdk.bridge.app import app
+    from antigravity_sdk.types import InitEvent, TextDeltaEvent
+
+    sessions._session_map.clear()
+
+    async def stream_no_result(**kwargs):
+        yield InitEvent(event_type="init", conversation_id="cid-nores")
+        yield TextDeltaEvent(event_type="text_delta", conversation_id="cid-nores", text="hello")
+
+    async def empty_stream_no_result(**kwargs):
+        yield InitEvent(event_type="init", conversation_id="cid-empty-nores")
+
+    mock_client = MagicMock()
+    mock_client.stream_events = stream_no_result
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
+        "antigravity_sdk.bridge.routes.save_session_map"
+    ):
+        res = TestClient(app).post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "nores-sess"},
+            json={"model": "gemini-helium-low", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+        )
+    assert res.status_code == 200
+    assert '"finish_reason": "stop"' in res.text
+    assert "data: [DONE]" in res.text
+    assert sessions._session_map.get("nores-sess") == "cid-nores"
+
+    mock_client.stream_events = empty_stream_no_result
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
+        res_empty = TestClient(app).post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "empty-nores-sess"},
+            json={"model": "gemini-helium-low", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+        )
+    assert res_empty.status_code == 200
+    assert '"empty_response"' in res_empty.text
+    assert "data: [DONE]" in res_empty.text
+    sessions._session_map.clear()
+
+
+def test_turn1_persistent_failure_cleans_up_temp_workdir():
+    import os
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from antigravity_sdk.bridge import sessions
+    from antigravity_sdk.bridge.app import app
+    from antigravity_sdk.errors import ProcessTimeoutError
+
+    sessions._session_map.clear()
+    sessions._session_temp_cwds.clear()
+    seen_cwds = []
+
+    async def fail_chat(cwd=None, **kwargs):
+        seen_cwds.append(cwd)
+        raise ProcessTimeoutError("timed out", timeout_seconds=5)
+
+    mock_client = MagicMock()
+    mock_client.chat = fail_chat
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client):
+        res = TestClient(app).post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "fail-t1"},
+            json={"model": "gemini-helium-low", "messages": [{"role": "user", "content": "hi"}]},
+        )
+    assert res.status_code == 504
+    assert len(seen_cwds) == 1
+    assert not os.path.exists(seen_cwds[0])
+    assert "fail-t1" not in sessions._session_temp_cwds
+
+
+def test_non_dict_image_url_returns_400_instead_of_500():
+    from fastapi.testclient import TestClient
+    from antigravity_sdk.bridge.app import app
+
+    tc = TestClient(app)
+    for bad_item in (
+        {"type": "image_url", "image_url": "https://example.com/a.png"},
+        {"type": "image_url", "image_url": {"url": 123}},
+    ):
+        for stream in (True, False):
+            res = tc.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "gemini-helium-low",
+                    "stream": stream,
+                    "messages": [{"role": "user", "content": [bad_item]}],
+                },
+            )
+            assert res.status_code == 400
+
+
+def test_auto_model_turn1_does_not_rotate_when_resumed_with_resolved_model():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from antigravity_sdk.bridge import routes, sessions
+    from antigravity_sdk.bridge.app import app
+    from antigravity_sdk.types import ChatResponse
+
+    sessions._session_map.clear()
+    sessions._system_hashes.clear()
+    sessions._session_history_hashes.clear()
+    routes._models_cache_list = []
+    routes._models_cache_ts = 0.0
+
+    calls = []
+
+    async def fake_chat(model=None, conversation_id=None, **kwargs):
+        calls.append((model, conversation_id))
+        return ChatResponse(text="ok", conversation_id="cid-auto-resolved")
+
+    mock_client = MagicMock()
+    mock_client.list_models = AsyncMock(return_value=["gemini-resolved-1"])
+    mock_client.chat = fake_chat
+
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
+        "antigravity_sdk.bridge.routes.save_session_map"
+    ):
+        tc = TestClient(app)
+        r1 = tc.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "auto-match"},
+            json={"model": "auto", "messages": [{"role": "user", "content": "1"}]},
+        )
+        assert r1.status_code == 200
+        r2 = tc.post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "auto-match"},
+            json={
+                "model": "gemini-resolved-1",
+                "messages": [
+                    {"role": "user", "content": "1"},
+                    {"role": "assistant", "content": "ok"},
+                    {"role": "user", "content": "2"},
+                ],
+            },
+        )
+        assert r2.status_code == 200
+
+    assert calls == [("gemini-resolved-1", None), ("gemini-resolved-1", "cid-auto-resolved")]
+    sessions._session_map.clear()
+
+
+def test_resumed_streaming_turn_persists_evictions(monkeypatch):
+    from unittest.mock import MagicMock, patch
+    from fastapi.testclient import TestClient
+    from antigravity_sdk.bridge import sessions
+    from antigravity_sdk.bridge.app import app
+    from antigravity_sdk.types import ResultEvent, TextDeltaEvent, Usage
+
+    sessions._session_map.clear()
+    sessions._session_last_used.clear()
+    sessions._system_hashes.clear()
+    monkeypatch.setattr(sessions, "SESSION_TTL_SECONDS", 10.0)
+    sessions._session_map["expired-key"] = "cid-expired"
+    sessions._session_last_used["expired-key"] = 1.0
+    sessions._session_map["live-key"] = "cid-live"
+    sessions._session_last_used["live-key"] = 1e18
+
+    async def fake_stream(**kwargs):
+        yield TextDeltaEvent(event_type="text_delta", conversation_id="cid-live", text="hi")
+        yield ResultEvent(event_type="result", conversation_id="cid-live", status="SUCCESS", usage=Usage())
+
+    saved_snapshots = []
+    mock_client = MagicMock()
+    mock_client.stream_events = fake_stream
+
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
+        "antigravity_sdk.bridge.routes.save_session_map", side_effect=lambda s: saved_snapshots.append(dict(s))
+    ), patch("antigravity_sdk.bridge.routes.purge_conversation_artifacts"):
+        res = TestClient(app).post(
+            "/v1/chat/completions",
+            headers={"x-session-id": "live-key"},
+            json={"model": "gemini-helium-low", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+        )
+    assert res.status_code == 200
+    assert saved_snapshots == [{"live-key": "cid-live"}]
+    sessions._session_map.clear()
+
+
+def test_create_job_rejects_bad_callback_port_and_non_string_fields():
+    from fastapi import HTTPException
+    import pytest
+    from antigravity_sdk.bridge import jobs
+
+    jobs.set_accepting_jobs(True)
+    for bad_body in (
+        {"prompt": "hi", "callback_url": "https://example.com:notaport/hook"},
+        {"prompt": "hi", "effort": 5},
+        {"prompt": "hi", "conversation_id": 123},
+    ):
+        with pytest.raises(HTTPException) as exc:
+            jobs.create_job(bad_body, lambda: None)  # type: ignore[arg-type]
+        assert exc.value.status_code == 400
+
+
+def test_is_auth_error_text_ignores_substrings_1401_and_login_filename():
+    from antigravity_sdk.errors import is_auth_error_text
+
+    assert is_auth_error_text("Process exited with code 1401") is False
+    assert is_auth_error_text("Traceback in login_check.py line 10") is False
+    assert is_auth_error_text("HTTP 401 unauthorized") is True
+    assert is_auth_error_text("Error: please login") is True
+
+
+def test_build_agy_env_raises_invalid_config_on_oserror(tmp_path):
+    import pytest
+    from antigravity_sdk.errors import InvalidConfigurationError
+    from antigravity_sdk.process import build_agy_env
+
+    blocking_file = tmp_path / "not_a_dir"
+    blocking_file.write_text("x", encoding="utf-8")
+    with pytest.raises(InvalidConfigurationError):
+        build_agy_env(str(blocking_file))
+
+
+def test_conversation_tracks_usage_deltas_and_preserves_cid_on_failed_stream():
+    import pytest
+    from antigravity_sdk.conversation import Conversation
+    from antigravity_sdk.errors import AgentExecutionError
+    from antigravity_sdk.types import ChatResponse, InitEvent, ResultEvent, Usage
+
+    class _FakeClient:
+        def chat(self, **kwargs):
+            turn = len(c.history) // 2
+            usage = Usage(input_tokens=100, output_tokens=20, total_tokens=120) if turn == 0 else Usage(
+                input_tokens=300, output_tokens=50, total_tokens=350
+            )
+            return ChatResponse(text=f"r{turn}", conversation_id="cid-conv", usage=usage)
+
+        def stream_events(self, **kwargs):
+            return iter([
+                InitEvent(event_type="init", conversation_id="cid-stream-fail"),
+                ResultEvent(event_type="result", conversation_id="cid-stream-fail", status="FAILED"),
+            ])
+
+    c = Conversation(_FakeClient())
+    c.say("one")
+    c.say("two")
+    assert c.cumulative_usage == Usage(input_tokens=300, output_tokens=50, total_tokens=350)
+
+    c_fail = Conversation(_FakeClient())
+    with pytest.raises(AgentExecutionError) as exc:
+        list(c_fail.stream("hi"))
+    assert exc.value.conversation_id == "cid-stream-fail"
+    assert c_fail.conversation_id is None
+
+
+def test_non_streaming_ephemeral_error_purges_after_lock_release():
+    from unittest.mock import MagicMock, patch
+    from fastapi.testclient import TestClient
+    from antigravity_sdk.bridge import sessions
+    from antigravity_sdk.bridge.app import app
+    from antigravity_sdk.errors import AgentExecutionError
+
+    purge_lock_states = []
+
+    def check_purge(cid, home=None):
+        lock = sessions._session_locks.get("ephem-err-sess")
+        purge_lock_states.append((cid, lock.locked() if lock is not None else False))
+
+    async def fail_chat(**kwargs):
+        raise AgentExecutionError("boom", status="FAILED", conversation_id="cid-ephem-err")
+
+    mock_client = MagicMock()
+    mock_client.chat = fail_chat
+    with patch("antigravity_sdk.bridge.routes.get_client", return_value=mock_client), patch(
+        "antigravity_sdk.bridge.routes.purge_conversation_artifacts", side_effect=check_purge
+    ):
+        res = TestClient(app).post(
+            "/v1/chat/completions",
+            json={
+                "model": "gemini-helium-low",
+                "tools": [{"type": "function", "function": {"name": "noop", "parameters": {"type": "object"}}}],
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+    assert res.status_code == 502
+    assert purge_lock_states == [("cid-ephem-err", False)]
+
+
+def test_sync_client_forwards_permissions_mode_and_continue_recent():
+    from unittest.mock import patch
+    from antigravity_sdk.client import Antigravity
+    from antigravity_sdk.types import ResultEvent, TextDeltaEvent
+
+    seen = []
+
+    async def fake_run_agy_stream(**kwargs):
+        seen.append(kwargs)
+        yield TextDeltaEvent(event_type="text_delta", text="hi", conversation_id="c1")
+        yield ResultEvent(event_type="result", conversation_id="c1", status="SUCCESS", response="hi")
+
+    client = Antigravity(agy_path="/usr/bin/agy")
+    with patch("antigravity_sdk.client.run_agy_stream", side_effect=fake_run_agy_stream):
+        client.chat("p", dangerously_skip_permissions=True, mode="plan", continue_recent=True)
+        list(client.stream("p", dangerously_skip_permissions=False, mode="accept-edits", continue_recent=True))
+        list(client.stream_events("p", dangerously_skip_permissions=True, mode="plan", continue_recent=False))
+
+    assert seen[0]["dangerously_skip_permissions"] is True and seen[0]["mode"] == "plan" and seen[0]["continue_recent"] is True
+    assert seen[1]["dangerously_skip_permissions"] is False and seen[1]["mode"] == "accept-edits" and seen[1]["continue_recent"] is True
+    assert seen[2]["dangerously_skip_permissions"] is True and seen[2]["mode"] == "plan" and seen[2]["continue_recent"] is False
+
+
+def test_dynamic_cors_headers_on_allowed_origin(monkeypatch):
+    from fastapi.testclient import TestClient
+    from antigravity_sdk.bridge.app import app
+
+    monkeypatch.setenv("AGY_BRIDGE_CORS_ORIGINS", "http://localhost:3000")
+    tc = TestClient(app)
+    opt = tc.options(
+        "/v1/chat/completions",
+        headers={"Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST"},
+    )
+    assert opt.status_code == 200
+    assert opt.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+    get_res = tc.get("/health", headers={"Origin": "http://localhost:3000"})
+    assert get_res.status_code == 200
+    assert get_res.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+
+def test_uniterated_streaming_response_does_not_create_session_lock():
+    import asyncio
+    from unittest.mock import MagicMock
+    from antigravity_sdk.bridge import routes, sessions
+    from antigravity_sdk.bridge.models import ChatCompletionRequest, ChatMessage
+
+    sessions._session_locks.clear()
+    req = ChatCompletionRequest(
+        model="gemini-helium-low",
+        stream=True,
+        messages=[ChatMessage(role="user", content="hi")],
+    )
+    fake_request = MagicMock()
+    fake_request.headers = {"x-session-id": "uniterated-stream"}
+    resp = asyncio.run(routes.chat_completions(req, fake_request))
+    assert resp.status_code == 200
+    assert "uniterated-stream" not in sessions._session_locks

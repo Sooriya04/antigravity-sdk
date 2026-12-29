@@ -35,6 +35,7 @@ from .models import (
     UsageInfo,
 )
 from .prompting import (
+    _KNOWN_MODEL_PREFIXES,
     _compute_message_hashes,
     clean_model_name,
     cleanup_image_dir,
@@ -144,7 +145,7 @@ async def _commit_session_turn(
             if history_hashes is not None:
                 _session_history_hashes[session_key] = history_hashes
             evicted_items = [(old_cid, _cid_homes.pop(old_cid, None)) for old_cid in evicted]
-            snapshot = dict(_session_map) if cid is not None else None
+            snapshot = dict(_session_map) if (cid is not None or evicted) else None
             if snapshot is not None:
                 await asyncio.to_thread(save_session_map, snapshot)
     if stale_cid is not None:
@@ -161,6 +162,7 @@ async def _prepare_session_turn(
     headers: Dict[str, str],
     session_key: str,
     image_dir_holder: List[str],
+    resolved_model: Optional[str] = None,
 ) -> tuple[int, str, Optional[str], bool, str, Optional[List[str]], str, Optional[str], Optional[str], bool]:
     """Read and update session lookup state atomically under _session_lock."""
     rotated_cid_holder: List[str] = []
@@ -181,16 +183,17 @@ async def _prepare_session_turn(
             effective_effort=effective_effort,
             effective_home=effective_home,
             rotated_cid_holder=rotated_cid_holder,
+            resolved_model=resolved_model,
         )
         if rotated_cid_holder:
             cid_home = _cid_homes.pop(rotated_cid_holder[0], None)
             rotated_home = cfg.get("home") or cid_home
             rotated_snapshot = dict(_session_map)
         turn_history_hashes = None if ephemeral else _compute_message_hashes(req)
-        created_temp_cwd = False
+        allocated_temp_cwd = False
         if effective_cwd is None:
             effective_cwd = get_or_create_session_workdir(session_key)
-            created_temp_cwd = ephemeral
+            allocated_temp_cwd = True
     if rotated_snapshot is not None:
         await asyncio.to_thread(save_session_map, rotated_snapshot)
     for old_cid in rotated_cid_holder:
@@ -205,7 +208,7 @@ async def _prepare_session_turn(
         effective_cwd,
         effective_effort,
         effective_home,
-        created_temp_cwd,
+        allocated_temp_cwd,
     )
 
 
@@ -298,7 +301,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     client = get_client()
     stripped_model = req.model.strip()
     is_auto_model = stripped_model == "auto" or any(
-        stripped_model == f"{p}auto" for p in ("antigravity-bridge/", "antigravity/", "ag/")
+        stripped_model == f"{p}auto" for p in _KNOWN_MODEL_PREFIXES
     )
     available_models = await _fetch_available_models(client) if is_auto_model else None
     model = clean_model_name(req.model, available_models=available_models)
@@ -306,7 +309,6 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     session_key = resolve_session_key(req, headers)
     if req.stream:
         validate_request_images(req)
-    session_lock = _get_session_lock(session_key)
     chat_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     image_dir_holder: List[str] = []
     has_tools = bool(req.tools)
@@ -325,10 +327,12 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
             buffered_text: List[str] = []
             terminal_sent = False
             lock_acquired = False
-            created_temp_cwd = False
+            allocated_temp_cwd = False
             ephemeral = False
             effective_home: Optional[str] = None
+            session_lock: Optional[asyncio.Lock] = None
             try:
+                session_lock = _get_session_lock(session_key)
                 await session_lock.acquire()
                 lock_acquired = True
                 (
@@ -341,8 +345,8 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     effective_cwd,
                     effective_effort,
                     effective_home,
-                    created_temp_cwd,
-                ) = await _prepare_session_turn(req, headers, session_key, image_dir_holder)
+                    allocated_temp_cwd,
+                ) = await _prepare_session_turn(req, headers, session_key, image_dir_holder, resolved_model=model)
                 logger.info(
                     "SSE turn start: session=%s conv=%s ephemeral=%s model=%s",
                     session_key,
@@ -365,6 +369,8 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     )
                     disconnect_task = asyncio.create_task(_wait_for_disconnect(request))
                     next_event_task: Optional[asyncio.Task[Any]] = None
+                    last_result: Optional[ResultEvent] = None
+                    disconnected = False
                     try:
                         while True:
                             if next_event_task is None:
@@ -382,6 +388,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                 with suppress(asyncio.CancelledError, StopAsyncIteration):
                                     await next_event_task
                                 next_event_task = None
+                                disconnected = True
                                 logger.info("Client disconnected from stream for session %s, aborting", session_key)
                                 break
                             try:
@@ -418,78 +425,85 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                                         raw=event.raw,
                                         conversation_id=created_conv_id,
                                     )
-                                parsed_calls: Optional[List[Dict[str, Any]]] = None
-                                if allow_tool_calls:
-                                    full_buf = "".join(buffered_text) or event.response or ""
-                                    parsed_calls = parse_tool_calls(full_buf)
-                                    if parsed_calls:
-                                        text_emitted = True
-                                        stream_calls = [
-                                            {"index": i, **tc}
-                                            for i, tc in enumerate(parsed_calls)
-                                        ]
-                                        yield format_sse_chunk(
-                                            chunk_id=chat_id,
-                                            model=req.model,
-                                            tool_calls=stream_calls,
-                                            created=created_ts,
-                                        )
-                                    elif full_buf:
-                                        text_emitted = True
-                                        yield format_sse_chunk(
-                                            chunk_id=chat_id,
-                                            model=req.model,
-                                            content=full_buf,
-                                            created=created_ts,
-                                        )
-                                elif not text_emitted and event.response:
+                                last_result = event
+                                break
+
+                        if not disconnected:
+                            parsed_calls: Optional[List[Dict[str, Any]]] = None
+                            res_text = last_result.response if last_result else ""
+                            if allow_tool_calls:
+                                full_buf = "".join(buffered_text) or res_text or ""
+                                parsed_calls = parse_tool_calls(full_buf)
+                                if parsed_calls:
+                                    text_emitted = True
+                                    stream_calls = [
+                                        {"index": i, **tc}
+                                        for i, tc in enumerate(parsed_calls)
+                                    ]
+                                    yield format_sse_chunk(
+                                        chunk_id=chat_id,
+                                        model=req.model,
+                                        tool_calls=stream_calls,
+                                        created=created_ts,
+                                    )
+                                elif full_buf:
                                     text_emitted = True
                                     yield format_sse_chunk(
                                         chunk_id=chat_id,
                                         model=req.model,
-                                        content=event.response,
+                                        content=full_buf,
                                         created=created_ts,
                                     )
-                                if not text_emitted:
-                                    raise EmptyResponseError(
-                                        "Empty response from agy",
-                                        conversation_id=created_conv_id,
-                                    )
-                                commit_cid = created_conv_id if not active_conv_id else None
-                                committed = await _commit_session_turn(
-                                    session_key,
-                                    commit_cid,
-                                    req=req,
-                                    commit_hash=commit_hash,
-                                    reset_epoch=reset_epoch,
-                                    ephemeral=ephemeral,
-                                    history_hashes=turn_history_hashes,
-                                    effective_home=effective_home,
-                                )
-                                u_in, u_out, u_total = compute_usage_delta(
-                                    None if (ephemeral or not committed) else (created_conv_id or active_conv_id),
-                                    event.usage.input_tokens,
-                                    event.usage.output_tokens,
-                                    event.usage.total_tokens,
-                                )
+                            elif not text_emitted and res_text:
+                                text_emitted = True
                                 yield format_sse_chunk(
                                     chunk_id=chat_id,
                                     model=req.model,
-                                    finish_reason="tool_calls" if parsed_calls else "stop",
+                                    content=res_text,
                                     created=created_ts,
                                 )
-                                if include_usage:
-                                    yield format_sse_usage_chunk(
-                                        chunk_id=chat_id,
-                                        model=req.model,
-                                        created=created_ts,
-                                        prompt_tokens=u_in,
-                                        completion_tokens=u_out,
-                                        total_tokens=u_total,
-                                    )
-                                yield format_sse_done()
-                                terminal_sent = True
-                                break
+                            if not text_emitted:
+                                raise EmptyResponseError(
+                                    "Empty response from agy",
+                                    conversation_id=created_conv_id,
+                                )
+                            commit_cid = created_conv_id if not active_conv_id else None
+                            committed = await _commit_session_turn(
+                                session_key,
+                                commit_cid,
+                                req=req,
+                                commit_hash=commit_hash,
+                                reset_epoch=reset_epoch,
+                                ephemeral=ephemeral,
+                                history_hashes=turn_history_hashes,
+                                effective_home=effective_home,
+                            )
+                            if last_result is not None:
+                                u_in, u_out, u_total = compute_usage_delta(
+                                    None if (ephemeral or not committed) else (created_conv_id or active_conv_id),
+                                    last_result.usage.input_tokens,
+                                    last_result.usage.output_tokens,
+                                    last_result.usage.total_tokens,
+                                )
+                            else:
+                                u_in = u_out = u_total = 0
+                            yield format_sse_chunk(
+                                chunk_id=chat_id,
+                                model=req.model,
+                                finish_reason="tool_calls" if parsed_calls else "stop",
+                                created=created_ts,
+                            )
+                            if include_usage:
+                                yield format_sse_usage_chunk(
+                                    chunk_id=chat_id,
+                                    model=req.model,
+                                    created=created_ts,
+                                    prompt_tokens=u_in,
+                                    completion_tokens=u_out,
+                                    total_tokens=u_total,
+                                )
+                            yield format_sse_done()
+                            terminal_sent = True
                     finally:
                         if next_event_task is not None:
                             if not next_event_task.done():
@@ -526,9 +540,9 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     )
                     yield format_sse_done()
             finally:
-                if created_temp_cwd:
+                if allocated_temp_cwd and (ephemeral or session_key not in _session_map):
                     cleanup_session_workdir(session_key)
-                if lock_acquired:
+                if lock_acquired and session_lock is not None:
                     session_lock.release()
                 cleanup_session_lock(session_key)
                 cleanup_image_dir(image_dir_holder)
@@ -546,8 +560,12 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
             },
         )
 
+    session_lock = _get_session_lock(session_key)
     await session_lock.acquire()
-    created_temp_cwd = False
+    allocated_temp_cwd = False
+    ephemeral = False
+    effective_home: Optional[str] = None
+    ephemeral_cid_to_purge: Optional[str] = None
     try:
         (
             reset_epoch,
@@ -559,8 +577,8 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
             effective_cwd,
             effective_effort,
             effective_home,
-            created_temp_cwd,
-        ) = await _prepare_session_turn(req, headers, session_key, image_dir_holder)
+            allocated_temp_cwd,
+        ) = await _prepare_session_turn(req, headers, session_key, image_dir_holder, resolved_model=model)
 
         async def _run_chat():
             async with get_concurrency_semaphore():
@@ -589,6 +607,10 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                 logger.info("Client disconnected from non-streaming request for session %s", session_key)
                 return Response(status_code=499)
             resp = await chat_task
+        except AntigravityError as exc:
+            if ephemeral and exc.conversation_id:
+                ephemeral_cid_to_purge = exc.conversation_id
+            raise
         finally:
             disconnect_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -596,9 +618,12 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
 
         if not resp.text:
             if resp.conversation_id and ephemeral:
-                await asyncio.to_thread(purge_conversation_artifacts, resp.conversation_id, effective_home)
+                ephemeral_cid_to_purge = resp.conversation_id
             logger.warning("Empty non-streaming response from agy for session %s (model=%s)", session_key, model)
             raise EmptyResponseError("Empty response from agy", conversation_id=resp.conversation_id or None)
+
+        if resp.conversation_id and ephemeral:
+            ephemeral_cid_to_purge = resp.conversation_id
 
         committed = True
         if resp.conversation_id and not ephemeral:
@@ -620,13 +645,13 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
         )
     finally:
         cleanup_image_dir(image_dir_holder)
-        if created_temp_cwd:
+        if allocated_temp_cwd and (ephemeral or session_key not in _session_map):
             cleanup_session_workdir(session_key)
         session_lock.release()
         cleanup_session_lock(session_key)
-
-    if resp.conversation_id and ephemeral:
-        await asyncio.to_thread(purge_conversation_artifacts, resp.conversation_id, effective_home)
+        if ephemeral_cid_to_purge:
+            with suppress(Exception):
+                await asyncio.to_thread(purge_conversation_artifacts, ephemeral_cid_to_purge, effective_home)
 
     parsed_calls = parse_tool_calls(resp.text) if allow_tool_calls else None
     if parsed_calls:

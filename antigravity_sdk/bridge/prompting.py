@@ -244,6 +244,16 @@ def _decode_data_image_url(url: str) -> Optional[tuple[str, bytes]]:
     return ext, raw
 
 
+def _extract_image_url(item: Dict[str, Any]) -> str:
+    img_obj = item.get("image_url")
+    if not isinstance(img_obj, dict):
+        raise HTTPException(status_code=400, detail="image_url must be an object with a string url")
+    url = img_obj.get("url", "")
+    if not isinstance(url, str):
+        raise HTTPException(status_code=400, detail="image_url.url must be a string")
+    return url
+
+
 def validate_request_images(req: ChatCompletionRequest) -> None:
     """Validate base64 image payloads in `req.messages` without writing temp files."""
     for msg in req.messages:
@@ -251,8 +261,7 @@ def validate_request_images(req: ChatCompletionRequest) -> None:
             continue
         for item in msg.content:
             if isinstance(item, dict) and item.get("type") == "image_url":
-                url = (item.get("image_url") or {}).get("url", "")
-                _decode_data_image_url(url)
+                _decode_data_image_url(_extract_image_url(item))
 
 
 def extract_content_with_images(content: Any, image_dir_holder: List[str]) -> str:
@@ -264,7 +273,7 @@ def extract_content_with_images(content: Any, image_dir_holder: List[str]) -> st
     try:
         for item in content:
             if isinstance(item, dict) and item.get("type") == "image_url":
-                url = (item.get("image_url") or {}).get("url", "")
+                url = _extract_image_url(item)
                 decoded = _decode_data_image_url(url)
                 if decoded is not None:
                     ext, raw = decoded
@@ -474,6 +483,7 @@ def extract_prompt_and_conversation(
     effective_effort: Optional[str] = None,
     effective_home: Optional[str] = None,
     rotated_cid_holder: Optional[List[str]] = None,
+    resolved_model: Optional[str] = None,
 ) -> tuple[str, Optional[str], str, bool, str]:
     """Build the agy prompt and resolve/rotate session state.
 
@@ -485,10 +495,11 @@ def extract_prompt_and_conversation(
     has_tools = bool(req.tools)
     ephemeral = has_tools or is_ephemeral_request(req) or resolved_key.startswith("auto_")
     sys_hash = _compute_system_hash(req)
+    model_val = resolved_model or clean_model_name(req.model)
     cwd_val = req.cwd if req.cwd is not None else (effective_cwd or "")
     effort_val = req.effort if req.effort is not None else (effective_effort or "")
     home_val = req.home if req.home is not None else (effective_home or "")
-    context_hash = f"{sys_hash}|{clean_model_name(req.model)}|{cwd_val}|{effort_val}|{home_val}"
+    context_hash = f"{sys_hash}|{model_val}|{cwd_val}|{effort_val}|{home_val}"
 
     if ephemeral:
         target_conv_id = None

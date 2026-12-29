@@ -83,6 +83,10 @@ def _resolve_and_validate_callback(url: str) -> str:
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise HTTPException(status_code=400, detail="callback_url must be a valid http(s) URL")
+    try:
+        parsed.port
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="callback_url must contain a valid port") from exc
     host = parsed.hostname
     if host.lower() in ("localhost", "localhost.localdomain"):
         raise HTTPException(status_code=400, detail="callback_url target is not allowed")
@@ -201,7 +205,11 @@ def create_job(
         label="home",
     )
     effort = body.get("effort")
+    if effort is not None and not isinstance(effort, str):
+        raise HTTPException(status_code=400, detail="effort must be a string")
     conversation_id = body.get("conversation_id")
+    if conversation_id is not None and not isinstance(conversation_id, str):
+        raise HTTPException(status_code=400, detail="conversation_id must be a string")
     continue_recent = bool(body.get("continue_recent", True)) if not conversation_id else False
     temp_cwd = None
     if cwd is None:
