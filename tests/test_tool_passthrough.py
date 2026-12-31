@@ -359,3 +359,59 @@ def test_flattened_prompt_never_drops_latest_even_when_over_budget(monkeypatch, 
     assert "[... 1 earlier message omitted to fit prompt budget ...]" in prompt
     assert prompt.endswith("User: FINAL_MUST_KEEP")
     assert any("dropped 1 earlier message" in r.message for r in caplog.records)
+
+
+def test_default_max_prompt_chars_is_180k():
+    from antigravity_sdk.bridge import prompting
+
+    assert prompting._DEFAULT_MAX_PROMPT_CHARS == 180_000
+
+
+def test_flattened_prompt_clips_old_tool_outputs_first_and_pins_latest_user(monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setenv("AGY_BRIDGE_MAX_PROMPT_CHARS", "9000")
+    msgs = [
+        ChatMessage(role="system", content="System instructions."),
+        ChatMessage(role="user", content="ACTIVE_USER_REQUEST_MUST_STAY"),
+    ]
+    for i in range(10):
+        msgs.append(ChatMessage(role="assistant", content=f"Reading file {i}"))
+        msgs.append(ChatMessage(role="tool", name="read_file", tool_call_id=f"c{i}", content=f"FILE_{i}_" + ("x" * 1500)))
+
+    req = ChatCompletionRequest(model="gemini-helium-low", tools=SAMPLE_TOOLS, messages=msgs)
+    with caplog.at_level(logging.WARNING, logger="antigravity.bridge.prompting"):
+        prompt, _, _, _, _ = extract_prompt_and_conversation(req, {"x-session-id": "tool-clip-sess"})
+
+    assert len(prompt) <= 9000
+    assert "User: ACTIVE_USER_REQUEST_MUST_STAY" in prompt
+    assert "[... tool output truncated ...]" in prompt
+    assert f"FILE_9_{'x' * 1500}" in prompt
+    assert "omitted to fit prompt budget" not in prompt
+    assert any("clipped" in r.message and "tool outputs" in r.message for r in caplog.records)
+
+
+def test_flattened_prompt_pins_latest_user_even_when_tool_loop_drops_intermediate(monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setenv("AGY_BRIDGE_MAX_PROMPT_CHARS", "1500")
+    msgs = [
+        ChatMessage(role="system", content="Sys."),
+        ChatMessage(role="user", content="VERY_OLD_USER_TURN"),
+        ChatMessage(role="assistant", content="VERY_OLD_ASST_TURN"),
+        ChatMessage(role="user", content="CURRENT_PINNED_USER_ASK"),
+    ]
+    for i in range(5):
+        msgs.append(ChatMessage(role="assistant", content=f"INTERMEDIATE_ASST_{i} " + ("a" * 300)))
+        msgs.append(ChatMessage(role="tool", name="read_file", tool_call_id=f"t{i}", content=f"TOOL_{i}_" + ("b" * 300)))
+
+    req = ChatCompletionRequest(model="gemini-helium-low", tools=SAMPLE_TOOLS, messages=msgs)
+    with caplog.at_level(logging.WARNING, logger="antigravity.bridge.prompting"):
+        prompt, _, _, _, _ = extract_prompt_and_conversation(req, {"x-session-id": "pin-user-sess"})
+
+    assert "System: Sys." in prompt
+    assert "VERY_OLD_USER_TURN" not in prompt
+    assert "User: CURRENT_PINNED_USER_ASK" in prompt
+    assert "TOOL_4_" in prompt
+    assert "omitted to fit prompt budget" in prompt
+    assert any("dropped" in r.message and "pin-user-sess" in r.message for r in caplog.records)

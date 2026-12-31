@@ -74,7 +74,7 @@ When `tools` are provided, the bridge switches `agy` to read-only `mode="plan"` 
 | `AGY_BRIDGE_MAX_SESSIONS` | `100` | Max cached sessions before LRU eviction |
 | `AGY_BRIDGE_MAX_SESSION_TURNS` | `40` | Max turns per conversation before automatic rotation |
 | `AGY_BRIDGE_MAX_SESSION_INPUT_TOKENS` | `200000` | Max cumulative input tokens before automatic rotation |
-| `AGY_BRIDGE_MAX_PROMPT_CHARS` | `100000` | Max chars for flattened multi-turn prompts before dropping oldest non-system messages (`0` disables) |
+| `AGY_BRIDGE_MAX_PROMPT_CHARS` | `180000` | Max chars for flattened multi-turn prompts before clipping old tool outputs and dropping oldest history (`0` disables) |
 | `AGY_BRIDGE_MAX_CONCURRENT` | `4` | Max concurrent `agy` turns |
 | `AGY_BRIDGE_MODELS_TTL` | `300` | Model list cache TTL in seconds |
 | `AGY_BRIDGE_STRICT_PARAMS` | `false` | Set `1`/`true`/`yes` to reject unsupported OpenAI params with `400` |

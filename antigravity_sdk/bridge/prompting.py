@@ -56,7 +56,9 @@ _DATA_IMAGE_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _MAX_IMAGE_BYTES = 20 * 1024 * 1024
-_DEFAULT_MAX_PROMPT_CHARS = 100_000
+_DEFAULT_MAX_PROMPT_CHARS = 180_000
+_TOOL_CLIP_CHARS = 600
+_TOOL_CLIP_SUFFIX = "\n[... tool output truncated ...]"
 
 
 def _get_max_prompt_chars() -> int:
@@ -70,56 +72,134 @@ def _get_max_prompt_chars() -> int:
         return _DEFAULT_MAX_PROMPT_CHARS
 
 
+def _omission_marker(count: int) -> str:
+    word = "message" if count == 1 else "messages"
+    return f"[... {count} earlier {word} omitted to fit prompt budget ...]"
+
+
 def _trim_flattened_prompt(
     prefix_parts: List[str],
     messages: List[ChatMessage],
     formatted_msgs: List[str],
     session_key: str,
 ) -> str:
-    """Join flattened prompt parts, dropping oldest non-system messages to stay within budget."""
+    """Join flattened prompt parts, clipping old tool outputs and dropping oldest history while pinning system + latest user ask."""
     full_prompt = "\n".join(prefix_parts + formatted_msgs)
     max_chars = _get_max_prompt_chars()
     if max_chars <= 0 or len(full_prompt) <= max_chars:
         return full_prompt
 
-    # Keep leading system messages intact; always keep messages[-1] in body_parts.
     lead_end = 0
     while lead_end < len(messages) - 1 and messages[lead_end].role.lower() == "system":
         lead_end += 1
 
     fixed_prefix = prefix_parts + formatted_msgs[:lead_end]
-    body_parts = formatted_msgs[lead_end:]
-    fixed_chars = sum(len(p) + 1 for p in fixed_prefix)
+    body_msgs = messages[lead_end:]
+    body_parts = list(formatted_msgs[lead_end:])
 
-    kept_tail = [body_parts[-1]]
-    tail_chars = len(body_parts[-1])
-    for i in range(len(body_parts) - 2, -1, -1):
-        candidate_tail_chars = tail_chars + 1 + len(body_parts[i])
-        dropped = i
-        marker_chars = (
-            len(f"[... {dropped} earlier {'message' if dropped == 1 else 'messages'} omitted to fit prompt budget ...]") + 1
-            if dropped > 0
-            else 0
+    # 1. Clip older role="tool" outputs first (oldest -> newest, preserving body_parts[-1] full).
+    clipped_tools = 0
+    total_chars = len(full_prompt)
+    clip_limit = _TOOL_CLIP_CHARS + len(_TOOL_CLIP_SUFFIX)
+    for i in range(len(body_parts) - 1):
+        if total_chars <= max_chars:
+            break
+        if body_msgs[i].role.lower() == "tool" and len(body_parts[i]) > clip_limit:
+            clipped = body_parts[i][:_TOOL_CLIP_CHARS] + _TOOL_CLIP_SUFFIX
+            total_chars -= len(body_parts[i]) - len(clipped)
+            body_parts[i] = clipped
+            clipped_tools += 1
+
+    if total_chars <= max_chars:
+        trimmed = "\n".join(fixed_prefix + body_parts)
+        logger.warning(
+            "Trimmed flattened prompt for session %s: %d -> %d chars (clipped %d tool outputs, budget=%d)",
+            session_key,
+            len(full_prompt),
+            len(trimmed),
+            clipped_tools,
+            max_chars,
         )
+        return trimmed
+
+    # 2. Pin the latest role="user" message (if before body_parts[-1]) and keep newest tail.
+    last_user_idx: Optional[int] = None
+    for i in range(len(body_msgs) - 1, -1, -1):
+        if body_msgs[i].role.lower() == "user":
+            last_user_idx = i
+            break
+
+    pin_user = last_user_idx is not None and last_user_idx < len(body_parts) - 1
+    tail_start = (last_user_idx + 1) if pin_user else 0
+    fixed_chars = sum(len(p) + 1 for p in fixed_prefix)
+    if pin_user:
+        assert last_user_idx is not None
+        fixed_chars += len(body_parts[last_user_idx]) + 1
+        if last_user_idx > 0:
+            fixed_chars += len(_omission_marker(last_user_idx)) + 1
+
+    tail_slice = body_parts[tail_start:]
+    kept_tail = [tail_slice[-1]]
+    tail_chars = len(tail_slice[-1])
+    for i in range(len(tail_slice) - 2, -1, -1):
+        candidate_tail_chars = tail_chars + 1 + len(tail_slice[i])
+        dropped_in_slice = i
+        marker_chars = (len(_omission_marker(dropped_in_slice)) + 1) if dropped_in_slice > 0 else 0
         if fixed_chars + marker_chars + candidate_tail_chars <= max_chars:
-            kept_tail.append(body_parts[i])
+            kept_tail.append(tail_slice[i])
             tail_chars = candidate_tail_chars
         else:
             break
 
     kept_tail.reverse()
-    dropped = len(body_parts) - len(kept_tail)
-    if dropped > 0:
-        word = "message" if dropped == 1 else "messages"
-        marker = f"[... {dropped} earlier {word} omitted to fit prompt budget ...]"
-        trimmed = "\n".join(fixed_prefix + [marker] + kept_tail)
+    mid_dropped = len(tail_slice) - len(kept_tail)
+
+    # If pinned user ask + full tail_slice fit together, try pulling in messages before last_user_idx too.
+    pre_kept: List[str] = []
+    pre_dropped = 0
+    if pin_user and mid_dropped == 0 and last_user_idx is not None and last_user_idx > 0:
+        pre_slice = body_parts[:last_user_idx]
+        used_chars = sum(len(p) + 1 for p in fixed_prefix) + len(body_parts[last_user_idx]) + 1 + tail_chars
+        pre_chars = 0
+        for i in range(len(pre_slice) - 1, -1, -1):
+            candidate_pre = pre_chars + len(pre_slice[i]) + 1
+            dropped_before = i
+            marker_chars = (len(_omission_marker(dropped_before)) + 1) if dropped_before > 0 else 0
+            if used_chars + marker_chars + candidate_pre <= max_chars:
+                pre_kept.append(pre_slice[i])
+                pre_chars = candidate_pre
+            else:
+                break
+        pre_kept.reverse()
+        pre_dropped = len(pre_slice) - len(pre_kept)
+    elif pin_user and last_user_idx is not None:
+        pre_dropped = last_user_idx
+
+    total_dropped = pre_dropped + mid_dropped
+    if total_dropped > 0 or clipped_tools > 0:
+        out_parts = list(fixed_prefix)
+        if pin_user and last_user_idx is not None:
+            if pre_dropped > 0:
+                out_parts.append(_omission_marker(pre_dropped))
+            out_parts.extend(pre_kept)
+            out_parts.append(body_parts[last_user_idx])
+            if mid_dropped > 0:
+                out_parts.append(_omission_marker(mid_dropped))
+            out_parts.extend(kept_tail)
+        else:
+            if mid_dropped > 0:
+                out_parts.append(_omission_marker(mid_dropped))
+            out_parts.extend(kept_tail)
+        trimmed = "\n".join(out_parts)
+        word = "message" if total_dropped == 1 else "messages"
         logger.warning(
-            "Trimmed flattened prompt for session %s: %d -> %d chars (dropped %d earlier %s, budget=%d)",
+            "Trimmed flattened prompt for session %s: %d -> %d chars (dropped %d earlier %s, clipped %d tool outputs, budget=%d)",
             session_key,
             len(full_prompt),
             len(trimmed),
-            dropped,
+            total_dropped,
             word,
+            clipped_tools,
             max_chars,
         )
         return trimmed
